@@ -7,3 +7,5 @@ export * from './protocol/forward.js';
 export * from './protocol/oauth.js';
 export * from './protocol/capabilities.js';
 export * from './protocol/routes.js';
+export * from './protocol/bundle.js';
+export * from './zip.js';

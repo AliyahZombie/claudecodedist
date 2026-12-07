@@ -6,6 +6,7 @@ import { runCommand } from './commands/run.js';
 import { statusCommand } from './commands/status.js';
 import { stdio, type Out } from './commands/common.js';
 import { usageCommand } from './commands/usage.js';
+import { installCommand } from './commands/install.js';
 import { EXIT, isCliError } from './errors.js';
 import { log, scrub } from './log.js';
 import { applyUmask, Paths } from './state/paths.js';
@@ -17,6 +18,7 @@ const HELP = `ccdist ${CLIENT_VERSION} — run the unmodified Claude Code CLI th
 
 Usage:
   ccdist login --server <https-url> (--token <t> | --token-stdin | --username <name>) [--server-ca <pem>]
+  ccdist install <bundle.zip> [--delete-bundle]
   ccdist run [-- <claude args...>]
   ccdist status [--json]
   ccdist usage [--from <ISO8601>] [--to <ISO8601>] [--by-model] [--json]
@@ -54,6 +56,8 @@ export async function main(argv: string[], out: Out = stdio, env: NodeJS.Process
     switch (cmd) {
       case 'login':
         return await loginCommand(paths, rest, out);
+      case 'install':
+        return await installCommand(paths, rest, out);
       case 'run': {
         const r = await runCommand(paths, rest, { env });
         if (r.signal) {

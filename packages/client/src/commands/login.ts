@@ -65,6 +65,12 @@ export async function loginCommand(paths: Paths, args: string[], out: Out): Prom
     body = { bootstrap_token: token };
   }
 
+  return performLogin(paths, values.server, body, caPem, out);
+}
+
+/** Shared bootstrap login and private state persistence used by login and bundle install. */
+export async function performLogin(paths: Paths, server: string, body: Record<string,string>, caPem: string | null, out: Out): Promise<number> {
+  const { url, insecure } = parseServerUrl(server);
   paths.ensureBase();
   const inst = loadOrCreateInstallation(paths);
   const trust: ServerTrust = { serverUrl: url, caPem, insecureHttp: insecure };

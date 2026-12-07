@@ -10,6 +10,17 @@ ClaudeCodeDist（`ccdist`）让多个用户通过一个自托管网关，使用*
 
 完整设计见 [`docs/architecture.md`](docs/architecture.md)，协议实测记录见 [`docs/protocol-research.md`](docs/protocol-research.md)。
 
+### 一键接入
+
+管理员可在创建用户时直接绑定上游并导出仅含一次性引导令牌的 ZIP：
+
+```bash
+ccdist-server create-user --username bob --account team-pool \
+  --bundle-out bob.zip --server-url https://ccdist.example
+```
+
+通过安全渠道交付 ZIP 后，用户运行 `ccdist install bob.zip --delete-bundle`。也可用 `ccdist-server export-bundle --username bob --out bob.zip` 为已有用户签发新包。服务端可通过 `CCDIST_PUBLIC_URL` 和 `CCDIST_SERVER_CA_CERT` 设置默认地址与公开 CA 证书。ZIP 不包含任何上游凭据或私钥；一次性令牌用后立即失效。
+
 ## 架构
 
 ```text

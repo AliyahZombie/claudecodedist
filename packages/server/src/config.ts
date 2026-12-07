@@ -13,6 +13,7 @@ export interface ServerConfig {
   listenHost: string;
   listenPort: number;
   publicUrl: string | null;
+  serverCaCertPath: string | null;
   dbPath: string;
   tls: { certPath: string; keyPath: string } | null;
   /** 32-byte AES-256-GCM key ring; `masterKeyId` selects the key used for new writes */
@@ -79,6 +80,7 @@ export function defaultConfig(overrides: Partial<ServerConfig> & Pick<ServerConf
     listenHost: '127.0.0.1',
     listenPort: 8443,
     publicUrl: null,
+    serverCaCertPath: null,
     tls: null,
     accessTokenTtlSec: 15 * 60,
     controlRefreshSlidingSec: 30 * 24 * 3600,
@@ -144,6 +146,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     listenHost: env['CCDIST_LISTEN_HOST'] ?? (file['listenHost'] as string | undefined) ?? '127.0.0.1',
     listenPort: Number(env['CCDIST_LISTEN_PORT'] ?? file['listenPort'] ?? 8443),
     publicUrl: env['CCDIST_PUBLIC_URL'] ?? (file['publicUrl'] as string | undefined) ?? null,
+    serverCaCertPath: env['CCDIST_SERVER_CA_CERT'] ?? null,
     dbPath: env['CCDIST_DB_PATH'] ?? (file['dbPath'] as string | undefined) ?? './ccdist.sqlite',
     tls: tlsCert && tlsKey ? { certPath: tlsCert, keyPath: tlsKey } : null,
     masterKeys,

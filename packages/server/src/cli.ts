@@ -4,8 +4,11 @@
  * Secrets are read from files/stdin, never from argv, and never echoed except the
  * one-time bootstrap token that the operator must hand to the user.
  */
-import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { closeSync, fchmodSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { dirname, basename, join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { createClientBundleZip, validateBundleCa } from '@ccdist/shared';
 import { parseArgs } from 'node:util';
 import { DEFAULT_EGRESS_PROFILE, isRecord, parseCapabilities, summarizeError, toIso, type AuthType, type EgressProfile, type Role } from '@ccdist/shared';
 import { hashPassword } from './auth/password.js';
@@ -37,6 +40,9 @@ commands:
                                      first admin + one-time bootstrap token
   create-user --username <name> [--role member|admin] [--password-stdin]
               [--quota-daily N] [--quota-monthly N] [--max-concurrent N]
+              [--account <name>] [--binding-mode exclusive|pool] [--priority N]
+              [--bundle-out <path.zip>] [--server-url <https-url>] [--server-ca <cert.pem>]
+  export-bundle --username <name> --out <path.zip> [--server-url <https-url>] [--server-ca <cert.pem>] [--ttl-seconds N]
   issue-bootstrap-token --username <name> [--ttl-seconds N]
   add-upstream --name <name> --auth-type oauth|api_key
               (--credential-file <path> | --credential-stdin)
@@ -124,6 +130,12 @@ function int(v: string | undefined, name: string): number | undefined {
   return Number(v);
 }
 
+function priorityInt(v: string | undefined): number {
+  if(v===undefined) return 0;
+  if(!/^-?\d{1,4}$/.test(v) || Number(v)<-1000 || Number(v)>1000) throw new Error('--priority must be an integer between -1000 and 1000');
+  return Number(v);
+}
+
 export interface CliResult {
   code: number;
   stdout: string;
@@ -158,6 +170,10 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
       account: { type: 'string' },
       'binding-mode': { type: 'string' },
       priority: { type: 'string' },
+      'bundle-out': { type: 'string' },
+      'server-url': { type: 'string' },
+      'server-ca': { type: 'string' },
+      out: { type: 'string' },
     },
     strict: true,
     allowPositionals: false,
@@ -182,6 +198,19 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
     const audit = new AuditLog(db);
     const out = (v: unknown): CliResult => ({ code: 0, stdout: `${JSON.stringify(v, null, 2)}\n` });
     const ttl = int(values['ttl-seconds'], 'ttl-seconds') ?? config.bootstrapTokenTtlSec;
+    const resolveBundle = () => {
+      const serverUrl=values['server-url'] ?? env['CCDIST_PUBLIC_URL'];
+      if(!serverUrl) throw new Error('--server-url is required for bundle export (or set CCDIST_PUBLIC_URL)');
+      const u=new URL(serverUrl); if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash) throw new Error('bundle server URL must be an absolute https:// URL without credentials, query, or fragment');
+      const caPath=values['server-ca'] ?? env['CCDIST_SERVER_CA_CERT'];
+      const ca=caPath ? validateBundleCa(readFileSync(caPath,'utf8')) : null;
+      return {serverUrl:u.toString().replace(/\/$/,''),ca};
+    };
+    const writeBundle = (path:string, data:Buffer) => {
+      const tmp=join(dirname(path),`.${basename(path)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`); let fd:number|undefined;
+      try { fd=openSync(tmp,'wx',0o600); let off=0; while(off<data.length) off+=writeSync(fd,data.subarray(off),0,data.length-off); fchmodSync(fd,0o600); fsyncSync(fd); closeSync(fd); fd=undefined; renameSync(tmp,path); try{const dirfd=openSync(dirname(path),'r');try{fsyncSync(dirfd);}finally{closeSync(dirfd);}}catch{/* directory fsync is unavailable on some platforms */} }
+      catch(e) { if(fd!==undefined) closeSync(fd); try{unlinkSync(tmp);}catch{} throw e; }
+    };
 
     switch (command) {
       case 'migrate':
@@ -194,6 +223,9 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
         if (command === 'bootstrap-admin' && users.countAdmins() > 0) throw new Error('an admin already exists; use issue-bootstrap-token');
         const password = values['password-stdin'] ? stdin().replace(/\r?\n$/, '') : null;
         const passwordHash = password ? await hashPassword(password, config.scryptParams) : null;
+        const bundleOpts=values['bundle-out'] ? resolveBundle() : null;
+        if(bundleOpts && (ttl<60||ttl>30*24*3600)) throw new Error('--ttl-seconds must be between 60 and 2592000 for bundle export');
+        const bm=values['binding-mode'] ?? 'pool'; if(bm!=='pool'&&bm!=='exclusive') throw new Error('--binding-mode must be exclusive or pool');
         const result = immediate(db, () => {
           const u = users.create({
             username: values.username as string,
@@ -204,11 +236,18 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
             maxConcurrent: int(values['max-concurrent'], 'max-concurrent') ?? 4,
             now,
           });
-          audit.record({ actorUserId: null, action: `cli.${command}`, resourceType: 'user', resourceId: u.id, result: 'success', detail: { role } }, now);
-          const t = command === 'bootstrap-admin' ? tokens.issueBootstrap(u.id, ttl, now) : null;
-          return { u, t };
+          let binding: unknown;
+          if(values.account) { const acct=db.prepare('SELECT id FROM upstream_accounts WHERE name=?').get(values.account) as {id:string}|undefined; if(!acct) throw new Error('unknown --account'); const priority=priorityInt(values.priority); run(db,'INSERT INTO user_upstream_bindings(user_id,upstream_account_id,binding_mode,priority,created_at) VALUES (?,?,?,?,?)',u.id,acct.id,bm,priority,now); binding={upstream_account_id:acct.id,binding_mode:bm,priority}; }
+          const t=command==='bootstrap-admin'||bundleOpts ? tokens.issueBootstrap(u.id,ttl,now) : null;
+          audit.record({ actorUserId: null, action: `cli.${command}`, resourceType: 'user', resourceId: u.id, result: 'success', detail: { role, bundle_created: !!bundleOpts, binding: !!binding } }, now);
+          return {u,t,binding};
         });
+        if(bundleOpts && result.t) { const expires=toIso(result.t.expiresAt); writeBundle(values['bundle-out']!,createClientBundleZip({schema_version:1,kind:'ccdist-client-bundle',server_url:bundleOpts.serverUrl,username:result.u.username,bootstrap_token:result.t.token,expires_at:expires,created_at:toIso(now),server_ca_file:bundleOpts.ca?'server-ca.cert.pem':null},bundleOpts.ca)); return out({user:userView(result.u),...(result.binding?{binding:result.binding}:{}),bundle_path:values['bundle-out'],server_url:bundleOpts.serverUrl,has_server_ca:!!bundleOpts.ca,expires_at:expires,...(!result.binding?{warning:'bind-upstream before the client can log in'}:{})}); }
         return out({ user: userView(result.u), ...(result.t ? { bootstrap_token: result.t.token, expires_at: toIso(result.t.expiresAt) } : {}) });
+      }
+      case 'export-bundle': {
+        if(!values.username||!values.out) throw new Error('export-bundle requires --username and --out'); if(ttl<60||ttl>30*24*3600) throw new Error('--ttl-seconds must be between 60 and 2592000'); const u=users.byUsername(values.username); if(!u||u.status!=='active') throw new Error('unknown or disabled --username'); const bundle=resolveBundle();
+        const t=immediate(db,()=>tokens.issueBootstrap(u.id,ttl,now)); const expires=toIso(t.expiresAt); const zip=createClientBundleZip({schema_version:1,kind:'ccdist-client-bundle',server_url:bundle.serverUrl,username:u.username,bootstrap_token:t.token,expires_at:expires,created_at:toIso(now),server_ca_file:bundle.ca?'server-ca.cert.pem':null},bundle.ca); writeBundle(values.out,zip); audit.record({actorUserId:null,action:'cli.export-bundle',resourceType:'user',resourceId:u.id,result:'success',detail:{token_id:t.id,has_server_ca:!!bundle.ca,ttl_seconds:ttl}},now); return out({user:userView(u),bundle_path:values.out,server_url:bundle.serverUrl,has_server_ca:!!bundle.ca,expires_at:expires});
       }
       case 'issue-bootstrap-token': {
         const u = values.username ? users.byUsername(values.username) : undefined;

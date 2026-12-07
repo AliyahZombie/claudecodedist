@@ -12,6 +12,8 @@ import {
   USERNAME_RE,
   type BootstrapTokenResponse,
   type Role,
+  createClientBundleZip,
+  validateBundleCa,
 } from '@ccdist/shared';
 import { hashPassword } from '../auth/password.js';
 import { sessionView } from '../auth/sessions.js';
@@ -20,6 +22,7 @@ import type { Services } from '../context.js';
 import { allRows, getRow, immediate, run } from '../db/connection.js';
 import { requireAdmin, requireAuth } from '../http/auth.js';
 import { readJson, sendJson, sendNoContent } from '../http/errors.js';
+import { readFileSync } from 'node:fs';
 import type { RouteCtx, Router } from '../http/router.js';
 
 const MAX_JSON = 64 * 1024;
@@ -121,6 +124,19 @@ export function registerAdminUserRoutes(router: Router, s: Services): void {
     s.audit.record({ actorUserId: a.user.id, action: 'bootstrap_token.issue', resourceType: 'user', resourceId: u.id, result: 'success', detail: { token_id: t.id, ttl_seconds: ttl } }, now);
     const out: BootstrapTokenResponse = { id: t.id, user_id: u.id, bootstrap_token: t.token, expires_at: toIso(t.expiresAt) };
     sendJson(ctx.res, 201, out);
+  });
+
+  router.post('/api/admin/users/:id/bundle', async (ctx) => {
+    const a=admin(ctx); const u=userOr404(ctx.params['id'] as string); if(u.status!=='active') throw new CcdError('user_disabled','user is disabled');
+    const b=(ctx.req.headers['content-length']??'0')==='0'?{}:expectRecord(await readJson(ctx.req,MAX_JSON)); rejectUnknownKeys(b,['ttl_seconds','server_url']);
+    const ttl=readOptionalInt(b,'ttl_seconds',{min:60,max:30*24*3600})??s.config.bootstrapTokenTtlSec;
+    const rawUrl=readOptionalString(b,'server_url',{max:2048})??s.config.publicUrl; if(!rawUrl) throw new CcdError('validation_failed','server_url is required (or configure CCDIST_PUBLIC_URL)');
+    let url:URL; try{url=new URL(rawUrl);}catch{throw new CcdError('validation_failed','server_url must be an absolute https URL');}
+    if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash) throw new CcdError('validation_failed','server_url must be an absolute https URL without credentials, query, or fragment');
+    const ca=s.config.serverCaCertPath?validateBundleCa(readFileSync(s.config.serverCaCertPath,'utf8')):null; const now=s.clock.now(); const t=s.tokens.issueBootstrap(u.id,ttl,now); const expires=toIso(t.expiresAt);
+    const zip=createClientBundleZip({schema_version:1,kind:'ccdist-client-bundle',server_url:url.toString().replace(/\/$/,''),username:u.username,bootstrap_token:t.token,expires_at:expires,created_at:toIso(now),server_ca_file:ca?'server-ca.cert.pem':null},ca);
+    s.audit.record({actorUserId:a.user.id,action:'bundle.export',resourceType:'user',resourceId:u.id,result:'success',detail:{token_id:t.id,ttl_seconds:ttl,has_server_ca:!!ca}},now);
+    const safe=u.username.replace(/[^A-Za-z0-9._-]/g,'_'); ctx.res.writeHead(200,{'content-type':'application/zip','content-disposition':`attachment; filename="ccdist-${safe}-bundle.zip"`,'cache-control':'no-store','content-length':String(zip.length),'x-content-type-options':'nosniff'}); ctx.res.end(zip);
   });
 
   router.get('/api/admin/users/:id/sessions', (ctx) => {
