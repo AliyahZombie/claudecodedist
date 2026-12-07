@@ -1,0 +1,190 @@
+/**
+ * ccdist run [-- <claude args...>]
+ *
+ * check claude/openssl/login → reclaim dead runs → create a run sub-session
+ * (refreshing the control token when needed) → ensure CA → write the isolated
+ * 2.1.337 login → start the loopback proxy → spawn the real claude with stdio
+ * inherited → on exit: stop the proxy, revoke the run session, delete the run
+ * directory, propagate the exit code / re-raise the signal.
+ */
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { networkError, storageError, usageError } from '../errors.js';
+import { log, registerSecret } from '../log.js';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { ADAPTER_VERSION, outsideConfigDirCredentialSources, SUPPORTED_CLAUDE_VERSIONS, writeIsolatedLogin } from '../claude/adapter-2.1.337.js';
+import { buildChildEnv } from '../claude/environment.js';
+import { claudeVersion, launchClaude, resolveClaudeExecutable, SIGNAL_EXIT_BASE, type ChildExit } from '../claude/launch.js';
+import { ensureCa, LeafIssuer, opensslVersion } from '../proxy/certificates.js';
+import { newProxyToken, startLoopbackProxy, type LoopbackProxy } from '../proxy/listener.js';
+import { RunBearer } from '../proxy/run-bearer.js';
+import { removeTree } from '../state/atomic-store.js';
+import { ControlSession, createServerAgent, trustFromState } from '../state/control-session.js';
+import { ensurePrivateDir, type Paths } from '../state/paths.js';
+import { activeRuns, createRunDirs, newOwner, reclaimDeadRuns, setChild, writeOwner } from '../state/runs.js';
+import { loadOrCreateInstallation } from '../state/store.js';
+import { constants } from 'node:os';
+
+export interface RunOptions {
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+}
+
+export interface RunResult {
+  /** claude's exit code, or 128+signo when it was killed by a signal */
+  exitCode: number;
+  /** the signal that ended claude; the caller re-raises it after all cleanup */
+  signal: NodeJS.Signals | null;
+}
+
+function parseList(v: string | undefined): string[] {
+  return (v ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function tunnelOptionsFromEnv(env: NodeJS.ProcessEnv) {
+  const policy = env['CCDIST_TUNNEL_POLICY'] ?? 'public';
+  if (policy !== 'public' && policy !== 'deny') throw usageError('CCDIST_TUNNEL_POLICY must be "public" or "deny"');
+  const ports = parseList(env['CCDIST_TUNNEL_PORTS']).map(Number);
+  if (ports.some((p) => !Number.isInteger(p) || p < 1 || p > 65535)) throw usageError('CCDIST_TUNNEL_PORTS must list ports');
+  return { policy: policy as 'public' | 'deny', allowedPorts: [443, ...ports], allowHosts: parseList(env['CCDIST_TUNNEL_ALLOW']) };
+}
+
+/** Probe `claude --version` with a throw-away isolated config dir. */
+async function probeVersion(paths: Paths, claudePath: string, env: NodeJS.ProcessEnv): Promise<string> {
+  const probe = join(paths.runsDir, `.probe-${randomBytes(6).toString('hex')}`);
+  ensurePrivateDir(probe);
+  try {
+    const penv = buildChildEnv(env, { proxyUrl: 'http://127.0.0.1:9', caCertPath: '/nonexistent', bundlePath: '/nonexistent', configDir: probe });
+    return await claudeVersion(claudePath, penv);
+  } finally {
+    removeTree(probe);
+  }
+}
+
+export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptions = {}): Promise<RunResult> {
+  const env = opts.env ?? process.env;
+  const sep = rawArgs.indexOf('--');
+  const own = sep === -1 ? rawArgs : rawArgs.slice(0, sep);
+  const claudeArgs = sep === -1 ? [] : rawArgs.slice(sep + 1);
+  if (own.length > 0) throw usageError(`unexpected argument ${JSON.stringify(own[0])}; pass claude arguments after \`--\``);
+  const tunnel = tunnelOptionsFromEnv(env);
+
+  paths.ensureBase();
+  const session = ControlSession.load(paths);
+  let proxy: LoopbackProxy | null = null;
+  let runDir: string | null = null;
+  let runSessionId: string | null = null;
+  try {
+    const claudePath = resolveClaudeExecutable(env);
+    try {
+      await opensslVersion();
+    } catch (e) {
+      throw storageError('the system `openssl` command is required to issue local certificates', e);
+    }
+    const version = await probeVersion(paths, claudePath, env);
+    const compat = session.config.client_config.compatible_claude_code_versions;
+    if (!SUPPORTED_CLAUDE_VERSIONS.includes(version)) throw networkError(`claude ${version} is not supported by this ccdist build (adapter ${ADAPTER_VERSION})`);
+    if (compat.length > 0 && !compat.includes(version)) throw networkError(`claude ${version} is not in the server's compatible versions (${compat.join(', ')})`);
+
+    for (const p of outsideConfigDirCredentialSources(env, homedir())) {
+      if (existsSync(p)) log.warn(`${p} exists; claude ${version} reads it outside the isolated config dir and it may override the ccdist login`);
+    }
+
+    await reclaimDeadRuns(paths, (sid) => session.deleteRun(sid));
+    const inst = loadOrCreateInstallation(paths);
+    const ca = await ensureCa(paths, { env, hasActiveRuns: () => activeRuns(paths).length > 0 });
+
+    const run = await session.createRun();
+    runSessionId = run.session_id;
+    if (!run.account_context.capabilities.nativeProfile) log.warn('the pinned upstream account has no native profile capability; some CLI account features will be unavailable');
+    createRunDirs(paths, run.run_id);
+    runDir = paths.runDir(run.run_id);
+    let owner = newOwner(run.run_id, run.session_id);
+    writeOwner(paths, owner);
+    const files = writeIsolatedLogin(paths.runClaudeDir(run.run_id), run, inst.machine_id);
+
+    const token = newProxyToken();
+    registerSecret(token);
+    const trust = trustFromState(paths, session.config);
+    proxy = await startLoopbackProxy({
+      token,
+      managedHosts: run.client_config.managed_hosts,
+      issuer: new LeafIssuer({ ca, workDir: paths.runCertWork(run.run_id), allowedHosts: run.client_config.managed_hosts }),
+      gateway: { baseUrl: trust.serverUrl, agent: createServerAgent(trust), runId: run.run_id, contextVersion: run.context_version, runBearer: new RunBearer(run.access_token) },
+      tunnel,
+    });
+    owner = { ...owner, proxy_port: proxy.port };
+    writeOwner(paths, owner);
+    log.debug(`run ${run.run_id}: proxy on 127.0.0.1:${proxy.port}, claude ${version} at ${claudePath}`);
+
+    const childEnv = buildChildEnv(env, { proxyUrl: proxy.url, caCertPath: ca.certPath, bundlePath: ca.bundlePath, configDir: files.configDir });
+    const launched = launchClaude({
+      path: claudePath,
+      args: claudeArgs,
+      env: childEnv,
+      cwd: opts.cwd ?? process.cwd(),
+      onSpawn: (child) => {
+        if (child.pid !== undefined) owner = setChild(paths, owner, child.pid);
+      },
+    });
+    let exit: ChildExit;
+    try {
+      exit = await launched.exit;
+    } finally {
+      await cleanup();
+    }
+    launched.dispose();
+    if (exit.signal) return { exitCode: SIGNAL_EXIT_BASE + (constants.signals[exit.signal] ?? 1), signal: exit.signal };
+    return { exitCode: exit.code ?? 1, signal: null };
+  } finally {
+    await cleanup();
+    session.close();
+  }
+
+  async function cleanup(): Promise<void> {
+    if (proxy) {
+      const p = proxy;
+      proxy = null;
+      await p.close(3000).catch(() => undefined);
+      const s = p.stats;
+      log.debug(
+        `proxy-stats ${JSON.stringify({
+          authOk: s.authOk,
+          authRejected: s.authRejected,
+          managedTunnels: s.managedTunnels,
+          managedRequests: s.managedRequests,
+          withoutBearer: s.withoutBearer,
+          runBearerAttached: s.runBearerAttached,
+          rawTunnels: s.rawTunnels,
+          denied: s.denied,
+          gatewayErrors: s.gatewayErrors,
+          hosts: [...s.hosts],
+          routes: Object.fromEntries(s.routes),
+          statuses: Object.fromEntries(s.statuses),
+        })}`,
+      );
+    }
+    if (runSessionId) {
+      const sid = runSessionId;
+      runSessionId = null;
+      try {
+        await session.deleteRun(sid);
+      } catch (e) {
+        log.warn(`could not revoke the run session remotely (it expires on its own): ${(e as Error).message}`);
+      }
+    }
+    if (runDir) {
+      const d = runDir;
+      runDir = null;
+      try {
+        removeTree(d);
+      } catch (e) {
+        log.warn(`could not remove run directory: ${(e as Error).message}`);
+      }
+    }
+  }
+}

@@ -1,0 +1,401 @@
+/**
+ * `/gateway/forward/*` handler. Fixed pipeline order (architecture §9):
+ * envelope/user/session/size → endpoint & capability → pinned account credential
+ * → transport/security header stripping (always) → auth replacement (always)
+ * → header policy → messages body policy → quota admission + attempt row →
+ * upstream request → raw-byte response pump with side-channel usage tap.
+ *
+ * Response bytes are written downstream as soon as each upstream chunk arrives
+ * (no event/response buffering); backpressure pauses the upstream; a client
+ * disconnect aborts the upstream; one idempotent finalizer settles usage.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Socket } from 'node:net';
+import {
+  AUTH_SOURCES,
+  CcdError,
+  FORWARD_HEADERS,
+  isValidTargetHost,
+  parseForwardTarget,
+  RESPONSE_HEADERS,
+  UsageAccumulator,
+} from '@ccdist/shared';
+import { sessionAccountContext } from '../auth/sessions.js';
+import type { AuthContext } from '../auth/tokens.js';
+import type { Services } from '../context.js';
+import { requireAuth, requireScope } from '../http/auth.js';
+import { readBody, sendError, sendJson } from '../http/errors.js';
+import { needsUpstreamCredential, requestModule, resolveOrigin, upstreamAuthHeaders, type UpstreamOrigin } from '../upstream/adapters.js';
+import type { AccountRow } from '../upstream/repository.js';
+import { admit } from '../usage/quota.js';
+import { AttemptRecorder } from '../usage/repository.js';
+import { ResponseTap } from '../usage/sse-tap.js';
+import { sha256Hex, uuid } from '../util.js';
+import { bodyRewriteAllowed, inspectMessagesBody, transformMessagesBody, type MessagesInspection } from './body.js';
+import { buildUpstreamHeaders, checkRequestFraming, filterResponseHeaders, hasSignatureHeaders } from './headers.js';
+import { handleOAuthToken } from './oauth-token.js';
+import { mappedIdentity } from './profiles.js';
+import { matchRoute, type RouteMatch } from './routes.js';
+
+function singleHeader(req: IncomingMessage, name: string): string | undefined {
+  const v = req.headers[name];
+  if (Array.isArray(v)) throw new CcdError('bad_request', `duplicate ${name} header`);
+  return v;
+}
+
+export async function handleForward(s: Services, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const requestId = uuid();
+  try {
+    await forward(s, req, res, requestId);
+  } catch (e) {
+    if (!res.headersSent) {
+      req.resume();
+      sendError(res, e, requestId, 'anthropic');
+    } else res.destroy();
+  }
+}
+
+async function forward(s: Services, req: IncomingMessage, res: ServerResponse, requestId: string): Promise<void> {
+  const t = parseForwardTarget(req.url ?? '');
+  if (!t.ok) throw new CcdError('invalid_target', `invalid forward target: ${t.reason}`);
+  if (singleHeader(req, FORWARD_HEADERS.protocol) !== '1') throw new CcdError('unsupported_protocol', 'X-CCDist-Protocol: 1 is required');
+  const host = (singleHeader(req, FORWARD_HEADERS.targetHost) ?? '').toLowerCase();
+  if (!isValidTargetHost(host)) throw new CcdError('invalid_target', 'invalid X-CCDist-Target-Host');
+  const method = req.method ?? 'GET';
+  const route = matchRoute(s.config, host, method, t.value.path);
+  if (route === 'method') throw new CcdError('method_not_allowed', 'method not allowed for this endpoint');
+  if (route === null) throw new CcdError('unsupported_endpoint', `unsupported endpoint ${method} ${host}${t.value.path}`);
+
+  if (route.kind === 'oauth_token') {
+    await handleOAuthToken(s, req, res);
+    return;
+  }
+
+  checkRequestFraming(req.rawHeaders);
+  const now = s.clock.now();
+  const auth = requireAuth(req, s.tokens, now);
+  if (auth.session.kind !== 'run') throw new CcdError('insufficient_scope', 'a run session token is required for forwarding');
+  if (singleHeader(req, FORWARD_HEADERS.runId) !== auth.session.run_id) throw new CcdError('forbidden', 'X-CCDist-Run-Id does not match the session');
+  const cv = singleHeader(req, FORWARD_HEADERS.contextVersion);
+  if (cv !== undefined && cv !== String(auth.session.context_version)) throw new CcdError('context_mismatch', 'context version changed; start a new run');
+  if (route.scope) requireScope(auth, route.scope);
+  // `run`: the native CLI sent no bearer and the local proxy attached the run bearer
+  const authSource = singleHeader(req, FORWARD_HEADERS.authSource) ?? 'client';
+  if (!(AUTH_SOURCES as readonly string[]).includes(authSource)) throw new CcdError('bad_request', 'invalid X-CCDist-Auth-Source');
+  const clientAuthenticated = authSource === 'client';
+
+  const account = s.upstream.get(auth.session.upstream_account_id);
+  if (!account || account.status === 'disabled') throw new CcdError('account_unavailable', 'pinned upstream account is unavailable');
+  if (account.status === 'reauth_required') throw new CcdError('account_reauth_required', 'pinned upstream account requires re-authorization');
+  const caps = s.upstream.capabilitiesOf(account);
+  if (route.capability && !caps[route.capability]) {
+    if (route.kind === 'mcp_catalog' && s.config.mcpCatalogWhenDisabled === 'empty') {
+      req.resume();
+      sendJson(res, 200, { data: [], has_more: false }, { [RESPONSE_HEADERS.requestId]: requestId });
+      return;
+    }
+    throw new CcdError('unsupported_capability', `pinned account does not support ${route.capability}`);
+  }
+  const profile = s.upstream.profileOf(account);
+
+  if (route.kind === 'telemetry' && profile.telemetry === 'sink_200') {
+    await readBody(req, s.config.maxRequestBodyBytes);
+    sendJson(res, 200, {}, { [RESPONSE_HEADERS.requestId]: requestId });
+    return;
+  }
+  if (route.kind === 'profile') {
+    req.resume();
+    const p = await s.credentials.getProfile(account.id);
+    sendJson(res, 200, p, { [RESPONSE_HEADERS.requestId]: requestId });
+    return;
+  }
+
+  const isMessages = route.kind === 'messages';
+  if (isMessages && !(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
+    throw new CcdError('unsupported_media_type', 'messages requests must be application/json');
+  }
+  let body = await readBody(req, isMessages ? s.config.maxMessagesBodyBytes : s.config.maxRequestBodyBytes);
+
+  // anonymous auxiliary/telemetry calls (`mirror` policy) never load or refresh the account credential
+  const cred = needsUpstreamCredential(route.upstreamAuth, clientAuthenticated) ? await s.credentials.getValidCredential(account.id) : {};
+  const attemptId = uuid();
+  const mapSession = (orig: string) => mappedIdentity(s.db, auth.session.id, 'session_id', orig, now);
+  let insp: MessagesInspection | null = null;
+  let modified = false;
+  if (isMessages) {
+    insp = inspectMessagesBody(body);
+    if (insp.maxTokens !== null && insp.maxTokens > s.config.maxOutputTokens) {
+      throw new CcdError('validation_failed', `max_tokens exceeds the gateway limit of ${s.config.maxOutputTokens}`);
+    }
+    const r = transformMessagesBody(body, insp, {
+      profile,
+      deviceId: auth.session.device_id,
+      accountContext: sessionAccountContext(auth.session),
+      mapSessionId: mapSession,
+      hasSignatureHeaders: hasSignatureHeaders(req.rawHeaders),
+    });
+    body = r.body;
+    modified = r.modified;
+  }
+
+  const origin = resolveOrigin(s.config, route.host);
+  const canMapHeaderSession = isMessages ? bodyRewriteAllowed(profile) : profile.mode === 'normalize';
+  const hp = buildUpstreamHeaders({
+    rawHeaders: req.rawHeaders,
+    profile,
+    authHeaders: upstreamAuthHeaders(account.auth_type, route.host, cred, s.config, route.upstreamAuth, clientAuthenticated),
+    hostHeader: origin.hostHeader,
+    bodyModified: modified,
+    maxStainlessTimeoutSec: s.config.maxStainlessTimeoutSec,
+    attemptId,
+    mapClaudeSessionId: canMapHeaderSession ? mapSession : null,
+  });
+  if (body.length > 0 || ['POST', 'PUT', 'PATCH'].includes(method)) hp.headers.push(['content-length', String(body.length)]);
+
+  let recorder: AttemptRecorder | null = null;
+  if (route.metered) {
+    admit(s.db, {
+      attemptId,
+      gatewayRequestId: requestId,
+      attemptNo: 1,
+      user: auth.user,
+      sessionId: auth.session.id,
+      accountId: account.id,
+      accountMaxConcurrency: account.max_concurrency,
+      clientRequestIdHash: hp.clientRequestId ? sha256Hex(hp.clientRequestId) : null,
+      requestedModel: insp?.model ?? null,
+      targetHost: route.host,
+      endpoint: `${method} ${t.value.path}`,
+      profileVersion: profile.version,
+      reservedTokens: s.config.quotaInputBudgetTokens + (insp?.maxTokens ?? s.config.defaultOutputBudgetTokens),
+      leaseTtlMs: s.config.leaseTtlMs,
+      now,
+    });
+    recorder = new AttemptRecorder(s.db, s.usage, attemptId, new UsageAccumulator(), s.clock, s.config.checkpointIntervalMs, s.config.leaseTtlMs);
+    s.liveAttempts.add(attemptId);
+  }
+
+  await pump(s, {
+    req,
+    res,
+    requestId,
+    attemptId,
+    auth,
+    account,
+    route,
+    origin,
+    method,
+    target: t.value.target,
+    headers: hp.headers.flat(),
+    body,
+    recorder,
+  });
+}
+
+interface PumpInput {
+  req: IncomingMessage;
+  res: ServerResponse;
+  requestId: string;
+  attemptId: string;
+  auth: AuthContext;
+  account: AccountRow;
+  route: RouteMatch;
+  origin: UpstreamOrigin;
+  method: string;
+  target: string;
+  headers: string[];
+  body: Buffer;
+  recorder: AttemptRecorder | null;
+}
+
+type Cause = 'end' | 'client_abort' | 'upstream_error' | 'timeout' | 'interrupted' | 'gateway_error';
+
+function pump(s: Services, p: PumpInput): Promise<void> {
+  const { res, recorder } = p;
+  const cfg = s.config;
+  return new Promise<void>((resolve) => {
+    const controller = new AbortController();
+    const unregister = s.registry.add({ id: p.requestId, userId: p.auth.user.id, sessionId: p.auth.session.id, accountId: p.account.id, controller });
+    let upRes: IncomingMessage | null = null;
+    let tap: ResponseTap | null = null;
+    let isSse = false;
+    let connected = false;
+    let upstreamEnded = false;
+    let done = false;
+    let idleTimer: NodeJS.Timeout | null = null;
+    let connectTimer: NodeJS.Timeout | null = null;
+    const totalTimer = setTimeout(() => fail('timeout', 'request_timeout', 504), cfg.requestTimeoutMs);
+
+    const mod = requestModule(p.origin);
+    const upReq = mod.request({
+      hostname: p.origin.hostname,
+      port: p.origin.port,
+      method: p.method,
+      path: p.target,
+      headers: p.headers,
+      setHost: false,
+      ...(p.origin.protocol === 'https:' ? { servername: p.origin.hostHeader } : {}),
+    });
+
+    const settle = async (cause: Cause, detail: string | null): Promise<void> => {
+      if (done) return;
+      done = true; // synchronously, before any await
+      clearTimeout(totalTimer);
+      if (idleTimer) clearTimeout(idleTimer);
+      if (connectTimer) clearTimeout(connectTimer);
+      unregister();
+      try {
+        if (recorder) {
+          if (tap) await tap.end(cause !== 'end');
+          const snap = recorder.acc.snapshot();
+          const http = upRes?.statusCode ?? null;
+          let status: 'completed' | 'client_aborted' | 'partial' | 'upstream_error' | 'timeout' | 'interrupted' | 'gateway_error';
+          let errorCode: string | null = detail;
+          switch (cause) {
+            case 'end':
+              if (http !== null && http >= 400) {
+                status = 'upstream_error';
+                errorCode = snap.error_type ?? `http_${http}`;
+              } else if (snap.error_type) {
+                status = 'upstream_error';
+                errorCode = snap.error_type;
+              } else if (isSse && !snap.saw_message_stop) {
+                status = 'partial';
+                errorCode = 'eof_without_message_stop';
+              } else status = 'completed';
+              break;
+            case 'client_abort':
+              status = 'client_aborted';
+              break;
+            default:
+              status = cause;
+          }
+          const upstreamRequestId = typeof upRes?.headers['request-id'] === 'string' ? upRes.headers['request-id'].slice(0, 256) : snap.error_request_id;
+          recorder.finalize({
+            status,
+            httpStatus: http,
+            errorCode,
+            upstreamRequestId,
+            protocolComplete: isSse ? snap.saw_message_stop : cause === 'end' && upstreamEnded,
+            deliveryComplete: res.writableFinished,
+            notSent: !connected && upRes === null,
+          });
+        }
+      } catch (e) {
+        s.log(`finalize failed attempt=${p.attemptId}: ${(e as Error).name}`);
+      } finally {
+        s.liveAttempts.delete(p.attemptId);
+        resolve();
+      }
+    };
+
+    const fail = (cause: Cause, detail: string, status: number) => {
+      if (done) return;
+      void settle(cause, detail);
+      upReq.destroy();
+      upRes?.destroy();
+      if (!res.headersSent) {
+        const code = status === 504 ? 'upstream_timeout' : status === 503 ? 'temporarily_unavailable' : 'upstream_error';
+        sendError(res, new CcdError(code, cause === 'interrupted' ? 'request cancelled by the gateway' : 'upstream request failed'), p.requestId, 'anthropic');
+      } else res.destroy();
+    };
+
+    const resetIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => fail('timeout', 'idle_timeout', 504), cfg.sseIdleTimeoutMs);
+      idleTimer.unref();
+    };
+
+    controller.signal.addEventListener('abort', () => fail('interrupted', 'session_revoked', 503), { once: true });
+
+    res.on('close', () => {
+      if (done || res.writableFinished) return;
+      // downstream went away before the response finished: cascade the abort
+      void settle('client_abort', 'client_disconnected');
+      upReq.destroy();
+      upRes?.destroy();
+    });
+
+    upReq.on('socket', (sock: Socket) => {
+      if (!sock.connecting) {
+        connected = true;
+        return;
+      }
+      connectTimer = setTimeout(() => fail('upstream_error', 'upstream_connect_timeout', 502), cfg.upstreamConnectTimeoutMs);
+      connectTimer.unref();
+      sock.once(p.origin.protocol === 'https:' ? 'secureConnect' : 'connect', () => {
+        connected = true;
+        if (connectTimer) clearTimeout(connectTimer);
+      });
+    });
+
+    upReq.on('error', () => {
+      if (done) return;
+      fail('upstream_error', upRes ? 'upstream_stream_error' : connected ? 'upstream_connection_error' : 'upstream_connect_failed', 502);
+    });
+
+    upReq.on('response', (r: IncomingMessage) => {
+      if (done) {
+        r.destroy();
+        return;
+      }
+      upRes = r;
+      if (connectTimer) clearTimeout(connectTimer);
+      connected = true;
+      const status = r.statusCode ?? 502;
+      isSse = String(r.headers['content-type'] ?? '').toLowerCase().startsWith('text/event-stream');
+      if (recorder) {
+        const enc = r.headers['content-encoding'];
+        tap = new ResponseTap({
+          kind: isSse ? 'sse' : 'json',
+          contentEncoding: typeof enc === 'string' ? enc : undefined,
+          maxInflatedBytes: cfg.maxInflatedBytes,
+          maxJsonBytes: cfg.maxJsonCaptureBytes,
+          sse: { maxLineBytes: cfg.sseMaxLineBytes, maxEventBytes: cfg.sseMaxEventBytes },
+          onProgress: () => recorder.onProgress(),
+          acc: recorder.acc,
+        });
+      }
+      const headers = filterResponseHeaders(r.rawHeaders, isSse);
+      headers.push(RESPONSE_HEADERS.requestId, p.requestId);
+      if (recorder) headers.push(RESPONSE_HEADERS.attemptId, p.attemptId);
+      res.writeHead(status, headers);
+      res.flushHeaders();
+      res.socket?.setNoDelay(true);
+      resetIdle();
+
+      r.on('data', (chunk: Buffer) => {
+        if (done) return;
+        recorder?.markFirstByte();
+        const ok = res.write(chunk); // downstream first, then the side channel
+        tap?.write(chunk);
+        resetIdle();
+        if (recorder && cfg.accountingErrorPolicy === 'abort' && recorder.acc.hasAccountingError) {
+          fail('gateway_error', 'accounting_error', 502);
+          return;
+        }
+        if (!ok) {
+          r.pause();
+          res.once('drain', () => r.resume());
+        }
+      });
+      r.on('end', () => {
+        upstreamEnded = true;
+        if (idleTimer) clearTimeout(idleTimer);
+        if (!done) res.end();
+      });
+      r.on('error', () => {
+        /* handled by close */
+      });
+      r.on('close', () => {
+        if (!upstreamEnded && !done) fail('upstream_error', 'upstream_stream_aborted', 502);
+      });
+    });
+
+    res.on('finish', () => {
+      if (upstreamEnded) void settle('end', null);
+    });
+
+    upReq.end(p.body);
+  });
+}
