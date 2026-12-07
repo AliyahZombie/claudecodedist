@@ -5,6 +5,7 @@ export * from './state/paths.js';
 export * from './state/atomic-store.js';
 export * from './state/lock.js';
 export * from './state/store.js';
+export * from './state/claude-settings.js';
 export * from './state/runs.js';
 export * from './state/control-session.js';
 export * from './proxy/address-policy.js';

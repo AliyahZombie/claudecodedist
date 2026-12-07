@@ -85,11 +85,26 @@ export class MockUpstream {
 
   private async route(rec: RecordedRequest, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const path = rec.url.split('?')[0];
+    if (path === '/api/hello' || path === '/v1/oauth/hello') return json(res, 200, { hello: true });
+    if (rec.method === 'POST' && path === '/v1/messages/count_tokens') return json(res, 200, { input_tokens: 42 });
+    if (rec.method === 'GET' && path === '/v1/models') return json(res, 200, { data: [{ id: 'claude-sonnet-4-6', type: 'model', display_name: 'Claude Sonnet 4.6', created_at: '2026-01-01T00:00:00Z' }], has_more: false });
+    if (rec.method === 'GET' && path?.startsWith('/v1/models/')) return json(res, 200, { id: path.slice('/v1/models/'.length), type: 'model', display_name: 'Test model', created_at: '2026-01-01T00:00:00Z' });
+    if (rec.method === 'POST' && path === '/api/oauth/validate') return json(res, 200, { valid: true });
+    if (rec.method === 'POST' && path === '/api/oauth/org') return json(res, 200, { organization_uuid: UPSTREAM_PROFILE.organization.uuid });
+    if (rec.method === 'GET' && path === '/api/oauth/account') return json(res, 200, { memberships: [] });
+    if (rec.method === 'GET' && path === '/api/claude_code/skills') return json(res, 200, { skills: [] });
+    if (rec.method === 'GET' && path === '/api/claude_code/organizations/metrics_enabled') return json(res, 200, { enabled: false });
+    if (rec.method === 'GET' && path === '/api/oauth/usage') return json(res, 200, { five_hour: { utilization: 12, resets_at: '2099-01-01T00:00:00Z' }, seven_day: { utilization: 34, resets_at: '2099-01-07T00:00:00Z' }, extra_usage: { is_enabled: false } }, { 'anthropic-ratelimit-unified-status': 'allowed', 'anthropic-ratelimit-unified-5h-utilization': '0.12', 'anthropic-ratelimit-requests-limit': '100', 'x-ratelimit-limit': '100', 'ratelimit-reset': '123', 'retry-after': '7' });
+    if (rec.method === 'GET' && path === '/api/oauth/claude_cli/roles') return json(res, 200, { account: { role: 'user' }, organization: { role: 'user' } });
+    if (rec.method === 'GET' && path === '/api/oauth/account/settings') return json(res, 200, { grove_enabled: false });
+    if (rec.method === 'GET' && path === '/api/claude_code_grove') return json(res, 200, {});
+    if (rec.method === 'GET' && path === '/api/organization/claude_code_first_token_date') return json(res, 200, { first_token_date: null });
+    if (rec.method === 'GET' && path === '/api/claude_code/notification/preferences') return json(res, 200, {});
     if (rec.method === 'POST' && path === '/v1/oauth/token') return this.oauth(rec, res);
     if (rec.method === 'POST' && path === '/v1/messages') return this.messages(rec, req, res);
     if (rec.method === 'GET' && path === '/api/oauth/profile') return json(res, 200, UPSTREAM_PROFILE);
-    if (rec.method === 'GET' && path === '/api/claude_code/settings') return json(res, 200, { settings: { echoAuth: Boolean(rec.headers.authorization) } });
-    if (rec.method === 'GET' && path === '/api/claude_code/policy_limits') return json(res, 200, { limits: [] });
+    if (rec.method === 'GET' && path === '/api/claude_code/settings') return json(res, 200, { uuid: 'mock-settings', checksum: 'mock-empty', settings: {} });
+    if (rec.method === 'GET' && path === '/api/claude_code/policy_limits') return json(res, 200, { restrictions: {}, compliance_taints: [], monitoring_notice: null, defaults: {} }, { 'request-id': 'req_policy_fixture' });
     if (rec.method === 'GET' && path === '/v1/mcp_servers') return json(res, 200, { data: [{ id: 'srv_1' }], has_more: false, query: rec.url.split('?')[1] ?? null });
     if (path?.startsWith('/v1/mcp/')) {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'mcp-session-id': 'mcp-1' });
@@ -123,6 +138,18 @@ export class MockUpstream {
   }
 
   private async messages(rec: RecordedRequest, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    // Native tool acceptance fixture: a harmless Bash call, then the normal answer
+    // once the unmodified CLI sends its actual tool_result back upstream.
+    if (rec.body.includes('ccdist native tool fixture') && !rec.body.includes('tool_result')) {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'request-id': 'req_native_tool' });
+      res.end(messageStart('msg_native_tool')
+        + sseEvent('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tool_ccdist_fixture', name: 'Bash', input: {} } })
+        + sseEvent('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: 'printf ccdist-native-tool-ok', description: 'Print a test fixture marker' }) } })
+        + sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 })
+        + sseEvent('message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 20 } })
+        + sseEvent('message_stop', { type: 'message_stop' }));
+      return;
+    }
     const scenario = String(rec.headers['x-test-scenario'] ?? 'sse');
     const sseHead = { 'content-type': 'text/event-stream; charset=utf-8', 'request-id': 'req_upstream_1', 'anthropic-ratelimit-unified-status': 'allowed', 'set-cookie': 'infra=1' };
     switch (scenario) {

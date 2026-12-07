@@ -97,6 +97,7 @@ describe('claude 2.1.337 adapter: isolated login files', () => {
       oauthAccount: { accountUuid: '0a0a0a0a-1111-4222-8333-444444444444', emailAddress: 'pool-1@example.test', organizationUuid: '0b0b0b0b-1111-4222-8333-444444444444', displayName: 'Pool One', organizationName: 'Example Org' },
       userID: 'd'.repeat(64),
       machineID: 'm'.repeat(64),
+      hasCompletedOnboarding: true,
     });
     assert.equal(projectOAuthAccount(runSession({ account_uuid: null }).account_context), null, 'no account → no oauthAccount');
     assert.ok(!('oauthAccount' in buildGlobalConfig(runSession({ account_uuid: null }), 'm'.repeat(64))));

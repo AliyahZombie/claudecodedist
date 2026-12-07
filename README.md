@@ -102,7 +102,7 @@ ccdist-server bootstrap-admin --username root
 ccdist-server add-upstream --name pool-1 --auth-type oauth --credential-file ./pool-1.json \
   --profile-json '{"telemetry":"sink_200"}'
 
-# API Key 账号（凭据 JSON：{"api_key":"sk-ant-..."}，只用于 /v1/messages）
+# API Key 账号（凭据 JSON：{"api_key":"sk-ant-..."}，仅用于消息/token 计数/模型查询）
 ccdist-server add-upstream --name key-1 --auth-type api_key --credential-stdin < key-1.json
 
 # 查看 / 调整（每次 profile 变更都会递增 version；list 不需要主密钥、不输出密钥）
@@ -159,12 +159,18 @@ alias ccdist='node packages/client/dist/main.js'
 ccdist login --server https://ccdist.example.com --token-stdin [--server-ca ./ca.pem]   # 粘贴 bootstrap token
 ccdist status [--json]          # 登录状态、在线检查、claude/openssl 版本、活动 run
 ccdist run                      # 交互式 TUI
-ccdist run -- -p "reply ok"     # 参数原样透传给 claude；退出码与信号原样传回
+ccdist run -p "reply ok"        # 参数原样透传给 claude；退出码与信号原样传回
+ccdist run --permission-mode auto -p "reply ok"
+ccdist run -- --help            # 原版 Claude 帮助；run --help 查看 ccdist 帮助
 ccdist usage [--from 2026-12-01T00:00:00Z] [--to …] [--by-model] [--json]
 ccdist logout [--purge-ca]      # 吊销控制会话及其全部 run 会话，删除本地凭据
 ```
 
 `ccdist run` 的流程：检查 claude 2.1.337 / OpenSSL 和登录状态 → 回收崩溃残留 → 申请 run 子会话 → 生成隔离的 `CLAUDE_CONFIG_DIR`（写入 claude.ai 登录态）→ 在 127.0.0.1 随机端口启动带 256 位口令的代理 → 启动原版 claude → 退出后吊销 run 会话并删除 run 目录。
+
+`run` 后所有参数逐项原样传给 Claude，开头可选的 `--` 会被移除，后续分隔符保持原样。仅单独的 `run -h` / `run --help` 显示 ccdist 帮助。权限、工具列表、`--settings`、`--model` 和 `-p` 都由原版 Claude 解析。
+
+权限设置保存在独立的 `CCDIST_HOME/claude-settings.json`（默认 `~/.ccdist/claude-settings.json`，0600）。每次启动载入隔离 `settings.json`，退出前白名单过滤后加锁、合并并原子回写，保留权限模式与 allow/deny/ask 规则、额外目录、原生权限确认状态，以及支持的模型/输出偏好。不会导入真实 `~/.claude*`，不会保存 `env`、`apiKeyHelper`、hooks、插件、MCP、账户或 token。并发运行合并独立修改；同一标量冲突由最后结束的修改覆盖。工作区信任由原版 CLI 确认；临时命令行参数遵循 Claude 自己的持久化规则。
 
 客户端环境变量：`CCDIST_HOME`（默认 `~/.ccdist`）、`CCDIST_CLAUDE_PATH`、`CCDIST_LOG=debug`（只输出到 stderr，并统计代理路由与状态码）、`CCDIST_TUNNEL_POLICY=public|deny`、`CCDIST_TUNNEL_ALLOW`、`CCDIST_TUNNEL_PORTS`、`CCDIST_OPENSSL`。
 
@@ -173,6 +179,11 @@ ccdist logout [--purge-ca]      # 吊销控制会话及其全部 run 会话，�
 | 端点 | 网关处理 | 上游认证 |
 |---|---|---|
 | `POST api/v1/messages` | 规范化管道 + 配额 + SSE/JSON 旁路记账 | 账号凭据（OAuth Bearer / API Key） |
+| `GET/HEAD api/api/hello`、`GET platform/v1/oauth/hello` | 原生连通性检查；有效 run 即可，不计 token | `none`（始终匿名） |
+| `POST api/v1/messages/count_tokens`、`GET api/v1/models`、`GET api/v1/models/*` | token 计数与模型查询，能力 `messages`，不计 token | 账号 OAuth / API Key |
+| `GET api/api/oauth/usage` | 5h/7d/额外用量，保留原始查询参数与限额响应头；与 `ccdist usage` 的本服务 token 统计不同 | 账号 OAuth |
+| `GET /api/oauth/account/settings`、`/api/oauth/account`、`/api/oauth/claude_cli/roles`；`POST /api/oauth/validate`、`/api/oauth/org`（api 主机） | 只读账户、令牌验证与组织查询；API key 账号拒绝 | 账号 OAuth |
+| `GET /api/claude_code_grove`、`/api/organization/claude_code_first_token_date`、`/api/claude_code/notification/preferences`、`/api/claude_code/skills`、`/api/claude_code/organizations/metrics_enabled`（api 主机） | 条件触发的原生只读辅助功能，能力 `nativeProfile` | 账号 OAuth |
 | `GET api/api/oauth/profile` | 账号 profile 缓存（白名单投影，不含 token） | 账号 OAuth |
 | `GET api/api/claude_code/settings`、`/policy_limits`、`GET api/v1/mcp_servers`、`mcp-proxy /v1/mcp/*` | 按能力转发 | 账号 OAuth |
 | `POST platform/v1/oauth/token` | **本地**令牌服务，轮换网关 refresh，永不访问上游 | 无 |
@@ -182,11 +193,13 @@ ccdist logout [--purge-ca]      # 吊销控制会话及其全部 run 会话，�
 | `GET api/api/directory/server-urls` | 转发（`ccAuxiliary`） | `mirror` |
 | `POST api.anthropic.com/api/event_logging/v2/batch` | `telemetry`：默认 `normalize` 后转发；`forward` 原样转发，`sink_200` 返回 `200 {}` | `mirror` |
 
-`mirror`：只有原版 CLI 自己携带了 Bearer 的请求，网关才会注入账号的 OAuth 凭据；CLI 匿名发出的请求（2.1.337 的 `server-urls` 就是这样）会被干净地转发，不附带任何上游凭据。API Key 永远只发给 `/v1/messages`。
+`mirror`：只有原版 CLI 自己携带了 Bearer 的请求，网关才会注入账号的 OAuth 凭据；CLI 匿名发出的请求（2.1.337 的 `server-urls` 就是这样）会被干净地转发，不附带任何上游凭据。API Key 仅允许发给消息、token 计数与模型查询端点，绝不发送到 `/api/oauth/*` 或其他账户/遥测接口。
 
 对于 CLI 没有携带 Bearer 的受管请求，本地代理会在发往网关的**外层**请求上附带本 run 当前有效的网关令牌，并标记 `X-CCDist-Auth-Source: run`，使网关仍能完成 run 级鉴权。这个令牌的初始值来自 run 会话。之后网关接受了 CLI 发出的新 Bearer，或经本地 `/v1/oauth/token` 刷新成功时，代理会随之更新。该令牌只会出现在发往网关的请求里，不会进入原始隧道、非受管域名或上游。
 
 未列出的受管路径返回 404 `unsupported_endpoint`，网关不会成为任意 URL 代理。
+
+服务端设置 `CCDIST_LOG_REQUESTS=1` 或 `true` 可输出转发诊断：host、method、不含查询字符串的 path、status 和 error_code；请求头、token、查询值与 body 不记录。OAuth 必需的 `anthropic-beta: oauth-2025-04-20` 在注入凭据后保留；`anthropic-ratelimit-*`（含 unified）、`x-ratelimit-*`、`ratelimit-*` 和 `retry-after` 响应头完整透传。
 
 ## 分用户 Token 统计与管理 API 速查
 
@@ -225,7 +238,9 @@ npm test            # 构建后用 node --test 运行全部单元与集成测试
 npm run clean
 ```
 
-测试一律使用临时 `CCDIST_HOME` / 临时 SQLite 和本地 mock 上游，不消耗真实额度。如果本机装有原版 Claude Code 2.1.337（`~/.local/bin/claude`，或通过 `CCDIST_TEST_CLAUDE` 指定）和 `strace`，会额外运行真实 CLI 验收：login、auth status、`-p`、过期令牌本地刷新、两个用户并发 run、5 个辅助/遥测端点、logout。真实 CLI 在 `strace` 下运行，用来证明它从未打开或写入用户真实的 `~/.claude*`。`~/.claude/.credentials.json` 与 CLI 二进制另做只读 SHA-256 前后比对。
+测试一律使用临时 `CCDIST_HOME` / 临时 SQLite 和本地 mock 上游，不消耗真实额度。如果本机装有原版 Claude Code 2.1.337（`~/.local/bin/claude`，或通过 `CCDIST_TEST_CLAUDE` 指定）和 `strace`，会额外运行真实 CLI 验收：login、auth status、`-p`、过期令牌本地刷新、两个用户并发 run、5 个辅助/遥测端点、logout。真实 CLI 在 `strace` 下运行，用来证明它从未打开或写入用户真实的 `~/.claude*`。测试不读取或哈希真实 `~/.claude*`；只对 CLI 二进制做只读 SHA-256 前后比对。
+
+真实 TTY 测试使用 Python 3 标准库 PTY（仅测试依赖），覆盖两条 hello 预检、`/status` / `/usage`，并验证 auto / bypass 权限参数及跨 run 权限恢复。运行时仍无第三方依赖。指定 `CCDIST_TEST_CLAUDE=/home/t3code/.local/share/claude/versions/2.1.337 npm test` 运行完整原版验收。
 
 阶段 4 验收矩阵在 `tests/integration/phase4-acceptance.test.ts`，覆盖辅助/遥测路由、两跳原字节 SHA-256 与慢客户端背压、run bearer、多用户并发隔离与用量汇总、日志/审计/用量表脱敏扫描，以及状态目录权限。
 

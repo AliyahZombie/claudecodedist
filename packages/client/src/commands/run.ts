@@ -1,5 +1,5 @@
 /**
- * ccdist run [-- <claude args...>]
+ * ccdist run [--] [<claude args...>]
  *
  * check claude/openssl/login → reclaim dead runs → create a run sub-session
  * (refreshing the control token when needed) → ensure CA → write the isolated
@@ -25,6 +25,7 @@ import { ensurePrivateDir, type Paths } from '../state/paths.js';
 import { activeRuns, createRunDirs, newOwner, reclaimDeadRuns, setChild, writeOwner } from '../state/runs.js';
 import { loadOrCreateInstallation } from '../state/store.js';
 import { constants } from 'node:os';
+import { loadClaudeSettings, saveClaudeSettings } from '../state/claude-settings.js';
 
 export interface RunOptions {
   env?: NodeJS.ProcessEnv;
@@ -67,10 +68,7 @@ async function probeVersion(paths: Paths, claudePath: string, env: NodeJS.Proces
 
 export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptions = {}): Promise<RunResult> {
   const env = opts.env ?? process.env;
-  const sep = rawArgs.indexOf('--');
-  const own = sep === -1 ? rawArgs : rawArgs.slice(0, sep);
-  const claudeArgs = sep === -1 ? [] : rawArgs.slice(sep + 1);
-  if (own.length > 0) throw usageError(`unexpected argument ${JSON.stringify(own[0])}; pass claude arguments after \`--\``);
+  const claudeArgs = rawArgs[0] === '--' ? rawArgs.slice(1) : rawArgs;
   const tunnel = tunnelOptionsFromEnv(env);
 
   paths.ensureBase();
@@ -78,6 +76,7 @@ export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptio
   let proxy: LoopbackProxy | null = null;
   let runDir: string | null = null;
   let runSessionId: string | null = null;
+  let settings: { path: string; initial: Record<string, unknown> } | null = null;
   try {
     const claudePath = resolveClaudeExecutable(env);
     try {
@@ -105,7 +104,9 @@ export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptio
     runDir = paths.runDir(run.run_id);
     let owner = newOwner(run.run_id, run.session_id);
     writeOwner(paths, owner);
-    const files = writeIsolatedLogin(paths.runClaudeDir(run.run_id), run, inst.machine_id);
+    const initial = loadClaudeSettings(paths);
+    const files = writeIsolatedLogin(paths.runClaudeDir(run.run_id), run, inst.machine_id, Date.now(), initial);
+    settings = { path: files.settingsPath, initial };
 
     const token = newProxyToken();
     registerSecret(token);
@@ -146,6 +147,15 @@ export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptio
   }
 
   async function cleanup(): Promise<void> {
+    if (settings) {
+      const current = settings;
+      settings = null;
+      try {
+        await saveClaudeSettings(paths, current.path, current.initial);
+      } catch (e) {
+        log.warn(`could not persist Claude settings: ${(e as Error).message}`);
+      }
+    }
     if (proxy) {
       const p = proxy;
       proxy = null;

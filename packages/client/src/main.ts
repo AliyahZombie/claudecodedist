@@ -3,7 +3,7 @@
  * ccdist — launcher for the unmodified Claude Code CLI through a ccdist gateway.
  *
  *   ccdist login --server <url> (--token <t> | --token-stdin | --username <u>) [--server-ca <pem>]
- *   ccdist run [-- <claude args...>]
+ *   ccdist run [--] [<claude args...>]
  *   ccdist status [--json]
  *   ccdist usage [--from <ISO>] [--to <ISO>] [--by-model] [--json]
  *   ccdist logout [--purge-ca]

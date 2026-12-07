@@ -61,6 +61,8 @@ export interface HeaderPipelineInput {
   profile: EgressProfile;
   /** upstream auth headers produced by the adapter for this account/host */
   authHeaders: HeaderPair[];
+  /** Protocol requirements accompanying gateway-injected credentials; survive normalization. */
+  requiredBetas?: readonly string[];
   hostHeader: string;
   bodyModified: boolean;
   maxStainlessTimeoutSec: number;
@@ -180,6 +182,11 @@ export function buildUpstreamHeaders(input: HeaderPipelineInput): HeaderPipeline
     }
   }
 
+  if (input.requiredBetas?.length) {
+    const betas = out.filter(([n]) => n.toLowerCase() === 'anthropic-beta').flatMap(([, v]) => v.split(',').map((v) => v.trim()).filter(Boolean));
+    out = out.filter(([n]) => n.toLowerCase() !== 'anthropic-beta');
+    out.push(['anthropic-beta', [...new Set([...betas, ...input.requiredBetas])].join(',')]);
+  }
   out.push(['host', input.hostHeader]);
   out.push(['accept-encoding', 'identity']);
   for (const h of input.authHeaders) out.push(h);

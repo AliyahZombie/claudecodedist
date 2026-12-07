@@ -2,6 +2,8 @@
 import { isRecord } from '../validation.js';
 
 export const OAUTH_TOKEN_PATH = '/v1/oauth/token';
+/** `anthropic-beta` token api.anthropic.com requires next to an OAuth bearer (CC 2.1.337 `uh`). */
+export const OAUTH_BETA = 'oauth-2025-04-20';
 export const MAX_OAUTH_BODY_BYTES = 16 * 1024;
 
 /** Protocol constant used by the native CLI; not an upstream secret. Configurable on the server. */

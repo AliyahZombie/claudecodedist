@@ -148,6 +148,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     publicUrl: env['CCDIST_PUBLIC_URL'] ?? (file['publicUrl'] as string | undefined) ?? null,
     serverCaCertPath: env['CCDIST_SERVER_CA_CERT'] ?? null,
     dbPath: env['CCDIST_DB_PATH'] ?? (file['dbPath'] as string | undefined) ?? './ccdist.sqlite',
+    logRequests: env['CCDIST_LOG_REQUESTS'] === undefined ? (file['logRequests'] as boolean | undefined) ?? false : /^(1|true)$/i.test(env['CCDIST_LOG_REQUESTS']),
     tls: tlsCert && tlsKey ? { certPath: tlsCert, keyPath: tlsKey } : null,
     masterKeys,
     masterKeyId: keyId,

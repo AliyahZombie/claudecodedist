@@ -335,7 +335,8 @@ describe('managed routes, capabilities and normalization through the gateway', (
     await h.forward(run, { method: 'GET', path: '/api/oauth/profile' });
     assert.ok(h.mock.requests.length - n0 <= 1, 'profile is cached (TTL)');
 
-    assert.equal(json(await h.forward(run, { method: 'GET', path: '/api/claude_code/settings' })).settings.echoAuth, true);
+    assert.deepEqual(json(await h.forward(run, { method: 'GET', path: '/api/claude_code/settings' })).settings, {});
+    assert.equal(h.mock.requests.at(-1)?.headers.authorization, 'Bearer upstream-access-initial-r');
     assert.equal((await h.forward(run, { method: 'GET', path: '/api/claude_code/policy_limits' })).status, 200);
     const mcp = await h.forward(run, { method: 'GET', path: '/v1/mcp_servers?limit=1000&include_additional_installs=true&limit=5' });
     assert.equal(json(mcp).query, 'limit=1000&include_additional_installs=true&limit=5', 'query preserved verbatim');
@@ -362,7 +363,8 @@ describe('managed routes, capabilities and normalization through the gateway', (
       assert.equal(r.status, status);
       if (type) assert.equal(json(r).error.type, type);
     };
-    await expectErr(h.forward(run, { method: 'GET', path: '/v1/models' }), 404, 'not_found_error');
+    assert.equal((await h.forward(run, { method: 'GET', path: '/v1/models' })).status, 200);
+    await expectErr(h.forward(run, { method: 'GET', path: '/v1/unknown' }), 404, 'not_found_error');
     await expectErr(h.forward(run, { method: 'GET', path: '/v1/messages' }), 405);
     await expectErr(h.forward(run, { host: 'evil.example.com', method: 'GET', path: '/x' }), 404);
     await expectErr(h.forward(run, { host: 'mcp-proxy.anthropic.com', path: '/v1/mcp/../../admin', body: '{}' }), 400);

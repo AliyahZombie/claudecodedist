@@ -55,13 +55,15 @@ export function upstreamAuthHeaders(
   config: ServerConfig,
   policy: UpstreamAuthPolicy = 'account',
   clientAuthenticated = true,
+  path = '/v1/messages',
 ): [string, string][] {
   if (!needsUpstreamCredential(policy, clientAuthenticated)) return [];
   const isApi = host === 'api.anthropic.com';
   const isMcp = host === 'mcp-proxy.anthropic.com';
   if (!config.managedHosts.includes(host)) return [];
   if (authType === 'api_key') {
-    return policy === 'account' && isApi && cred.apiKey ? [['x-api-key', cred.apiKey]] : [];
+    const inference = path === '/v1/messages' || path === '/v1/messages/count_tokens' || path === '/v1/models' || /^\/v1\/models\/[A-Za-z0-9._-]{1,128}$/.test(path);
+    return policy === 'account' && isApi && inference && cred.apiKey ? [['x-api-key', cred.apiKey]] : [];
   }
   return (isApi || isMcp) && cred.accessToken ? [['authorization', `Bearer ${cred.accessToken}`]] : [];
 }

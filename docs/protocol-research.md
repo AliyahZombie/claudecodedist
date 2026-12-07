@@ -171,3 +171,56 @@ Suggested phases:
 The temporary live capture observed the API profile, MCP catalog, and one `/v1/messages` stream. Synthetic tests showed: saved-login status reports `claude.ai`; a token-only environment reports `oauth_token`; no credential reports signed out; `SSL_CERT_FILE`-only trust worked; absent CA trust failed with `tls_untrusted_ca`; and an expired synthetic credential called the refresh endpoint and continued against synthetic profile/message fixtures. Synthetic checks did not consume subscription usage. The original account configuration hashes matched before and after the live experiment.
 
 Raw capture files and the temporary CA were not retained in the repository. Any exact identities, email addresses, bearer values, and account UUIDs are omitted or represented by placeholders throughout this document.
+
+## 2026-12-07: Claude Code 2.1.337 endpoint inventory and isolated regression
+
+The executable inspected read-only was `/home/t3code/.local/share/claude/versions/2.1.337`, SHA-256 `e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282`. Its embedded Bun modules contain readable JavaScript as well as runtime strings; arbitrary binary string matches alone were not treated as callable endpoint evidence.
+
+The exact terminal 404 cause is the native preflight function `aKi` (embedded source around byte 377665938). It builds `${BASE_API_URL}/api/hello` and `${new URL(TOKEN_URL).origin}/v1/oauth/hello`; `H` fetches each with GET and User-Agent, no Authorization, and `P` requires HTTP 200. The former route was missing and produced `Failed to connect to api.anthropic.com: Status 404`; the latter was missing too and would fail next. Another source call preconnects with HEAD `/api/hello`. A real PTY first-start regression removes only the isolated fixture's onboarding flag to invoke this exact checker, captures both GETs at the mock upstream and verifies HTTP 200 and absence of upstream credentials. Normal managed login now sets the onboarding-complete marker just as native auth login does, without copying trust/permission consent.
+
+All paths below are matched without query normalization. `api` means **api.anthropic.com**, `platform` means **platform.claude.com**, and `mcp` means **mcp-proxy.anthropic.com**. `account` injects the pinned credential, `mirror` injects OAuth only when native CC sent its own bearer, and `none` never injects credentials. Every route still requires a valid gateway run (except the refresh-token-authenticated token exchange).
+
+| Host | Method | Exact path / constrained pattern | upstreamAuth | Gate / evidence |
+|---|---|---|---|---|
+| api | GET, HEAD | `/api/hello` | none | Any run; preflight GET observed in native PTY, HEAD in source |
+| platform | GET | `/v1/oauth/hello` | none | Any run; native PTY |
+| api | POST | `/v1/messages` | account | messages + user:inference; native print/interactive/tool turns |
+| api | POST | `/v1/messages/count_tokens` | account | messages + user:inference; native SDK `countTokens` POST, optional beta=true, mock gateway regression |
+| api | GET | `/v1/models` | account | messages + user:inference; SDK list / conditional gateway discovery, beta/limit query supported |
+| api | GET | `/v1/models/[A-Za-z0-9._-]{1,128}` | account | messages + user:inference; SDK retrieve, mock regression |
+| api | GET | `/api/oauth/profile` | account | OAuth, nativeProfile + user:profile; native startup |
+| api | GET | `/api/oauth/usage` | account | OAuth, nativeProfile + user:profile; native PTY /usage displays 5h 12%, 7d 34% fixture |
+| api | GET | `/api/oauth/claude_cli/roles` | account | OAuth, nativeProfile + user:profile; source `Vn.get(wn().ROLES_URL)` |
+| api | POST | `/api/oauth/validate` | account | OAuth, nativeProfile + user:profile; source token validation lookup, not account mutation |
+| api | POST | `/api/oauth/org` | account | OAuth, nativeProfile + user:profile; source organization lookup |
+| api | GET | `/api/oauth/account` | account | OAuth, nativeProfile + user:profile; conditional membership reads in source |
+| api | GET | `/api/oauth/account/settings` | account | OAuth, nativeProfile + user:profile; source Grove/account feature settings |
+| api | GET | `/api/claude_code_grove` | account | OAuth, nativeProfile + user:profile; conditional source |
+| api | GET | `/api/organization/claude_code_first_token_date` | account | OAuth, nativeProfile + user:profile; conditional source |
+| api | GET | `/api/claude_code/notification/preferences` | account | OAuth, nativeProfile + user:profile; source GET |
+| api | GET | `/api/claude_code/skills` | account | OAuth, nativeProfile + user:profile; feature-gated skill health source |
+| api | GET | `/api/claude_code/organizations/metrics_enabled` | account | OAuth, nativeProfile + user:profile; source metrics opt-out lookup |
+| api | GET | `/api/claude_code/settings` | account | OAuth, remoteSettings + user:profile; native startup |
+| api | GET | `/api/claude_code/policy_limits` | account | OAuth, policyLimits + user:profile; native startup |
+| api | GET | `/v1/mcp_servers` | account | OAuth, mcpCatalog + user:mcp_servers; native interactive startup |
+| mcp | GET, POST, DELETE | `/v1/mcp/<server-id>[/<bounded-segments>]` | account | mcpProxy + user:mcp_servers; existing constrained MCP transport |
+| platform | POST | `/v1/oauth/token` | none | Local gateway refresh exchange, no upstream credential/request |
+| api | GET, POST | `/api/eval/sdk-[A-Za-z0-9_-]{1,128}` | mirror | ccAuxiliary; native feature flags |
+| api | GET | `/api/claude_cli/bootstrap` | mirror | ccAuxiliary; native startup with entrypoint/model/program_badges query |
+| api | GET | `/api/claude_code_penguin_mode` | mirror | ccAuxiliary; native startup |
+| api | GET | `/api/directory/server-urls` | mirror | ccAuxiliary; native anonymous startup |
+| api | POST | `/api/event_logging/v2/batch` | mirror | Any run; native telemetry, existing normalization policy |
+
+New registrations are both hello paths (GET/HEAD as above), all 14 `CC_ACCOUNT_ROUTES` reads/helpers, including model ID, usage, roles and conditional account reads. Source-confirmed conditional endpoints are covered by mock gateway tests; they are not claimed to all execute on every native session. Dynamic PTY startup, /status and /usage observed settings/profile/policy, feature flags/bootstrap/penguin/server-urls/MCP catalog/event logging and usage; print and a harmless native Bash tool turn use messages. Some model menus resolve from bootstrap/cached metadata rather than issuing GET /v1/models; /context may estimate locally if token counting is unavailable.
+
+There is **no** `/api/oauth/claude_cli/client_data` path in this binary. `client_data` appears inside bootstrap/model metadata, not as that guessed route. `/api/claude_cli_profile` uses an API key in a separate native auth flow; this gateway intentionally does not forward API keys to that non-inference endpoint. Account mutation routes (PATCH account settings/notification preferences, API-key creation, rate-limit reset, credits, feedback/transcript uploads), remote pairing/runners and other opt-in products are outside this read/interactive route catalog and remain unsupported; no broad `/api/*` passthrough was added.
+
+Usage source `yt` constructs GET `/api/oauth/usage` with optional `kind_fountain`, `skip_spend`, `cedar_ember`, `at_wall` and `starry_waterfall` query variants. The proxy/gateway preserves query bytes and OAuth beta headers; the mock regression includes repeated/encoded query keys. OAuth account endpoints reject API key accounts before loading/forwarding credentials. The auth adapter separately checks path before injecting any x-api-key: only messages/count_tokens/models are eligible. Anonymous hello probes never load account secrets.
+
+Response filtering already allowed the entire `anthropic-`, `x-ratelimit-`, `ratelimit-` families and `retry-after`; the bug was missing routes, not the unified-header prefix. Added integration assertions cover unified status/5h utilization, request limits, reset and retry-after in both passthrough and normalize. OAuth auth beta `oauth-2025-04-20` is injected as a protocol requirement even if an operator's optional beta allowlist filters it.
+
+Permission findings: the old launcher rejected every argument before `--`; the main parser already dispatches on the first command and never needed a global parseArgs pass. It now forwards all arguments, stripping only an initial compatibility `--`; a lone run -h/--help displays local help. Real native stream-json init events confirm `auto` and `bypassPermissions` with both spellings. In the test execution sandbox root bypass validation uses CC's own `IS_SANDBOX=1` marker only in the fixture; production never adds it.
+
+The old adapter wrote `{}` settings and deleted them at exit, so native user permissions and confirmation preferences were lost each run. CCDist now stores a narrow non-credential whitelist in 0600 `CCDIST_HOME/claude-settings.json`, loads it into each run, and merges actual changes under the existing process-identity file lock before atomic replacement. Tests cover concurrency, deletions, unsafe keys, symlinks, defaultMode/allow/deny and a second native run whose init mode is acceptEdits and whose persisted Bash allow rule authorizes a harmless tool. No real ~/.claude* is imported. A CLI flag remains a transient override unless native CC itself writes settings.
+
+Remote settings are a separate administrator-controlled input and can legitimately constrain permissions; policy_limits carries organization restrictions. The mock now follows the actual native schemas (`{uuid,checksum,settings}` and `{restrictions,compliance_taints,monitoring_notice,defaults}`), avoiding synthetic parse failures that themselves make CC fall back to manual mode. Production forwards these upstream responses unchanged. `.claude.json` carries identity/onboarding/trust bookkeeping; settings.json holds user permission settings. No bypass-consent or workspace-trust bit is fabricated by the adapter.

@@ -5,6 +5,7 @@
  *     config.json           0600  server URL, client config, non-secret context
  *     credentials.json      0600  control-session access/refresh token
  *     installation.json     0600  service-owned installation/machine id
+ *     claude-settings.json  0600  whitelisted non-credential user preferences
  *     server-ca.pem         0600  optional custom CA for the control/gateway TLS
  *     ca/                   0700  ca.key.pem, ca.cert.pem, bundle.pem (0600)
  *     locks/                0700
@@ -112,6 +113,9 @@ export class Paths {
   }
   get installation(): string {
     return join(this.home, 'installation.json');
+  }
+  get claudeSettings(): string {
+    return join(this.home, 'claude-settings.json');
   }
   get serverCa(): string {
     return join(this.home, 'server-ca.pem');

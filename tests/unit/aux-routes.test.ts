@@ -41,7 +41,7 @@ describe('route catalog: CC 2.1.337 auxiliary + telemetry endpoints', () => {
       assert.equal(r.upstreamAuth, 'mirror');
       assert.equal(r.capability, kind === 'auxiliary' ? 'ccAuxiliary' : null);
     }
-    assert.equal(CC_AUXILIARY_ROUTES.length, 5);
+    assert.equal(CC_AUXILIARY_ROUTES.length, 7);
   });
 
   it('core routes keep the `account` policy; refresh and configured telemetry never get upstream credentials', () => {

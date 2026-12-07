@@ -14,7 +14,7 @@
  *                        which is wrong advice for per-run ccdist sessions.
  *   .claude.json       { oauthAccount: <whitelisted camelCase projection>,
  *                        userID, machineID }  — CCDist-owned identity
- *   settings.json      minimal managed settings (no hooks/plugins/MCP/trust copied)
+ *   settings.json      CCDist-owned safe user preferences (no credentials/hooks/plugins/MCP/trust copied)
  *
  * Field names/paths are this build's schema, verified with isolated fixtures
  * (`claude auth status --json` → loggedIn:true, authMethod:"claude.ai",
@@ -23,6 +23,7 @@
 import type { AccountContext, RunSessionResponse } from '@ccdist/shared';
 import { writeJsonAtomic } from '../state/atomic-store.js';
 import { join } from 'node:path';
+import { sanitizeClaudeSettings } from '../state/claude-settings.js';
 
 export const ADAPTER_VERSION = '2.1.337';
 export const SUPPORTED_CLAUDE_VERSIONS: readonly string[] = [ADAPTER_VERSION];
@@ -107,6 +108,7 @@ export interface GlobalConfigFile {
   oauthAccount?: OAuthAccountProjection;
   userID: string;
   machineID: string;
+  hasCompletedOnboarding: true;
 }
 
 export function buildGlobalConfig(run: RunSessionResponse, machineId: string): GlobalConfigFile {
@@ -117,16 +119,21 @@ export function buildGlobalConfig(run: RunSessionResponse, machineId: string): G
     // metadata.device_id from userID, so the gateway sees the id it issued.
     userID: run.device_id,
     machineID: machineId,
+    // Native `claude auth login` sets this after a successful stored login.
+    // CCDist already provisioned that login; without this the interactive setup
+    // asks the user to sign in again and overwrites the gateway credentials.
+    // Workspace trust and permission consent remain the CLI's own decisions.
+    hasCompletedOnboarding: true,
   };
 }
 
 /**
- * Minimal managed settings. Nothing from the user's real settings, hooks,
+ * Whitelisted CCDist user settings. Nothing from the user's real settings, hooks,
  * plugins, MCP configuration or trust state is copied. Project-level settings
  * in the working directory still load through the CLI's own mechanism.
  */
-export function buildSettings(): Record<string, unknown> {
-  return {};
+export function buildSettings(settings: unknown = {}): Record<string, unknown> {
+  return sanitizeClaudeSettings(settings);
 }
 
 export interface WrittenRunFiles {
@@ -137,7 +144,7 @@ export interface WrittenRunFiles {
 }
 
 /** Write the three isolated files (atomic, 0600) into an existing 0700 dir. */
-export function writeIsolatedLogin(configDir: string, run: RunSessionResponse, machineId: string, nowMs = Date.now()): WrittenRunFiles {
+export function writeIsolatedLogin(configDir: string, run: RunSessionResponse, machineId: string, nowMs = Date.now(), settings: unknown = {}): WrittenRunFiles {
   const files: WrittenRunFiles = {
     configDir,
     credentialsPath: join(configDir, CREDENTIALS_FILE),
@@ -146,7 +153,7 @@ export function writeIsolatedLogin(configDir: string, run: RunSessionResponse, m
   };
   writeJsonAtomic(files.credentialsPath, buildCredentials(run, nowMs));
   writeJsonAtomic(files.globalConfigPath, buildGlobalConfig(run, machineId));
-  writeJsonAtomic(files.settingsPath, buildSettings());
+  writeJsonAtomic(files.settingsPath, buildSettings(settings));
   return files;
 }
 

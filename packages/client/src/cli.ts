@@ -19,7 +19,7 @@ const HELP = `ccdist ${CLIENT_VERSION} — run the unmodified Claude Code CLI th
 Usage:
   ccdist login --server <https-url> (--token <t> | --token-stdin | --username <name>) [--server-ca <pem>]
   ccdist install <bundle.zip> [--delete-bundle]
-  ccdist run [-- <claude args...>]
+  ccdist run [--] [<claude args...>]
   ccdist status [--json]
   ccdist usage [--from <ISO8601>] [--to <ISO8601>] [--by-model] [--json]
   ccdist logout [--purge-ca]
@@ -59,6 +59,10 @@ export async function main(argv: string[], out: Out = stdio, env: NodeJS.Process
       case 'install':
         return await installCommand(paths, rest, out);
       case 'run': {
+        if (rest.length === 1 && (rest[0] === '--help' || rest[0] === '-h')) {
+          out.stdout('Usage: ccdist run [--] [<claude args...>]\n\nAll arguments are passed unchanged to Claude Code. Use ccdist run -- --help for Claude help.\nPermissions and other supported user preferences persist in CCDIST_HOME/claude-settings.json.\n');
+          return EXIT.ok;
+        }
         const r = await runCommand(paths, rest, { env });
         if (r.signal) {
           reraise(r.signal);

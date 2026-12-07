@@ -133,6 +133,7 @@ interface EgressProfile {
   config.json                          # 0600：server URL、配置版本、非敏感能力
   credentials.json                     # 0600：控制会话的网关 access/refresh token
   installation.json                    # 0600：服务自有随机 installation/device ID
+  claude-settings.json                 # 0600：独立非凭据用户权限/偏好
   ca/                                  # 0700
     ca.key.pem                         # 0600
     ca.cert.pem                        # 0600（公开证书也按统一策略限制）
@@ -143,7 +144,7 @@ interface EgressProfile {
     claude/                            # 0700
       .credentials.json                # 0600：本次子会话网关 token
       .claude.json                     # 0600：本次 oauthAccount/userID/machineID
-      settings.json                    # 0600：受管隔离设置
+      settings.json                    # 0600：从独立用户偏好载入，退出前过滤回写
     cert-work/                         # 0700：签发中短暂文件，随后删除
 ```
 
@@ -155,7 +156,7 @@ interface EgressProfile {
 |---|---|
 | `ccdist login --server <https-url> --token <client_token>` | 仅接受可信 HTTPS URL；bootstrap token 经控制 API 验证，换取自己的 access/refresh、配置与账户上下文；原子写入 ~/.ccdist；不保存引导 token |
 | `ccdist login --server <url> --username <name>` | 可选凭据入口；交互隐藏输入密码，不在命令行传密码；请求同一登录服务，服务端 scrypt 校验 |
-| `ccdist run [-- <claude args...>]` | 检查 CLI/openssl/配置→必要时刷新控制 token→创建独立 run 子会话→签发 CA/启动代理→写隔离登录文件→spawn 原版 claude→清理；`--` 后参数逐项原样传给 claude |
+| `ccdist run [--] [<claude args...>]` | 检查 CLI/openssl/配置→必要时刷新控制 token→创建独立 run 子会话→签发 CA/启动代理→写隔离登录文件→spawn 原版 claude→清理；命令后参数逐项原样传给 claude，仅移除开头可选的 `--`；单独 `-h` / `--help` 显示本命令帮助 |
 | `ccdist status [--json]` | 显示 server、当前用户、控制 token 过期时间、CC 版本、CA 有效期、能力、活跃 run、在线验证结果；绝不显示 token |
 | `ccdist usage [--from <ISO8601>] [--to <ISO8601>] [--by-model]` | 调 `/api/me/usage/summary`；默认当前 UTC 月至现在；from 包含、to 不含；列出完整/部分/未知记录与缓存分档 |
 | `ccdist logout` | 吊销控制会话及所有子会话；终止当前安装活跃 run、删除凭据和隔离 run 文件；保留不含凭据的 config；`--purge-ca` 额外删除 CA（无活跃 run 时） |
@@ -846,3 +847,15 @@ HTTP 错误结构 `{error:{code,message,request_id,retryable}}`；消息不含 t
 - 中断后的精确上游费用在没有对账源时不可证明；保留 partial/unknown 与 pending，而不是输出看似精确的零。
 
 完成上述阶段后，项目具备可审计的用户身份边界、可撤销的客户端凭据、与用户真实 CC 配置分离的运行环境，以及不重复计算 SSE checkpoint 的统计基础。
+
+### 2.1.337 原生交互兼容修正
+
+`GET api.anthropic.com/api/hello`、预热 `HEAD /api/hello` 和 `GET platform.claude.com/v1/oauth/hello` 是独立连通性路由。外层仍要求有效 run，会话固定上游，但向上游永不附带凭据，无额外 scope/capability。`GET /api/oauth/usage` 透传 5h/7d/额外用量和原始查询参数，使用 `user:profile` + `nativeProfile`，仅 OAuth 可访问；这与本服务的 `ccdist usage` token 账本不同。
+
+`CC_ACCOUNT_ROUTES` 统一描述只读账户路由（usage、account、account/settings、roles、Grove、首次 token 日期、通知、skills、metrics_enabled，以及 POST validate/org 查询）和非记账推理辅助路由（POST count_tokens、GET models、GET model ID）。账户路由 `account` 认证、OAuth-only，推理辅助路由要求 `user:inference` + `messages`。API key 注入另按 path 白名单限定为 messages/count_tokens/models，防止能力配置失误将密钥发送到 `/api/oauth/*` 或非推理路径。上游账户写操作仍不登记；完整 host/method/path 清单与二进制证据见 protocol-research 文档的端点盘点。
+
+响应头已有 `anthropic-`、`x-ratelimit-`、`ratelimit-` 前缀和 `retry-after` 白名单，完整保留 unified 限额头。默认 passthrough/normalize 保留原生 `anthropic-beta`；即使运营配置过滤可选 beta，网关注入 OAuth 凭据所必需的 `oauth-2025-04-20` 仍会补齐。`CCDIST_LOG_REQUESTS=1/true` 开启时每个转发请求只输出一行 host/method/path/status/error_code，包含 404 unsupported_endpoint，去掉 query 并清理已知 token 格式，不记录头或 body。
+
+独立 `claude-settings.json` 仅保存白名单：permissions.defaultMode/allow/deny/ask/additionalDirectories、禁用危险/auto 模式设置、权限 opt-in 确认布尔值、模型/输出/语言/effort 及有限显示偏好。所有 env、凭据助手、hooks、插件、MCP 和身份字段都丢弃，不复制真实 Claude 配置。启动载入时再次过滤，退出删除 run 之前读取本 run 设置；只在安全字段变化时加 `claude-settings` 跨进程锁，基于启动快照对当前文件应用三方差异并原子写回 0600。数组保留并发独立添加/删除，标量冲突最后写入胜出；损坏/越界/符号链接输入拒绝，记录警告并继续清理，不覆盖已有偏好。CLI 临时 flags 不由 CCDist 强行变成持久偏好。
+
+原生 `claude auth login` 成功会设置 `.claude.json.hasCompletedOnboarding=true`。适配器在已发放隔离登录后写入同样标记，避免每次重新进入登录流程并覆盖 run 凭据；不设置工作区信任或自动批准权限，不伪造账户能力。CC 的远端 settings 是管理员策略，policy_limits 是组织约束，可能合法限制权限模式；原样转发并保留其权威性。`/api/oauth/account/settings` 是账号功能偏好（如 Grove），不是本地 permissions 持久化文件。

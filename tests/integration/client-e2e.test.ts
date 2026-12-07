@@ -97,6 +97,9 @@ if (args[0] === '--version') {
   process.stdout.write((process.env.STUB_VERSION || '2.1.337') + ' (Claude Code)\\n');
   process.exit(0);
 }
+if (process.env.STUB_ARGV_REPORT) fs.writeFileSync(process.env.STUB_ARGV_REPORT, JSON.stringify(args));
+if (process.env.STUB_SETTINGS_REPORT) fs.writeFileSync(process.env.STUB_SETTINGS_REPORT, fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'settings.json')));
+if (process.env.STUB_SETTINGS_UPDATE) fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'settings.json'), process.env.STUB_SETTINGS_UPDATE, { mode: 0o600 });
 if (args[0] === 'report') {
   const dir = process.env.CLAUDE_CONFIG_DIR;
   const files = {};
@@ -222,10 +225,47 @@ describe('ccdist run lifecycle (stub claude): argv, exit codes, signals, environ
   });
 
   it('usage errors exit 2; commands without a login exit 3', async () => {
-    assert.equal((await runCcdist(['run', 'oops'], { env, cwd: work() })).code, 2);
+    assert.equal((await runCcdist(['run', 'oops'], { env, cwd: work() })).code, 0, 'bare arguments reach Claude');
     assert.equal((await runCcdist(['frobnicate'], { env, cwd: work() })).code, 2);
     const empty = cliEnv(join(root, 'nobody'), { CCDIST_CLAUDE_PATH: stub });
     for (const cmd of [['run', '--', 'x'], ['usage'], ['status', '--json']]) assert.equal((await runCcdist(cmd, { env: empty, cwd: work() })).code, 3, cmd.join(' '));
+  });
+
+  it('passes flags, prompts and separators unchanged through the main CLI, with or without a leading --', async () => {
+    const report = join(root, 'argv.json');
+    const cases = [
+      ['--permission-mode', 'bypassPermissions'], ['--permission-mode', 'auto', '-p', 'hi'],
+      ['--dangerously-skip-permissions', '-p', 'hi'],
+      ['--allowedTools', 'Bash,Edit', '--disallowedTools', 'Write', '--settings', '{"model":"test"}', '--model', 'sonnet', '-p', 'two words'],
+      ['--model', 'sonnet', '--', 'literal', '--help'], ['foo'], ['--help', 'with-extra'],
+    ];
+    for (const args of cases) for (const sep of [[], ['--']]) {
+      const r = await runCcdist(['run', ...sep, ...args], { env: { ...env, STUB_ARGV_REPORT: report }, cwd: work() });
+      assert.equal(r.code, 0, fail(r, args.join(' ')));
+      assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), args);
+    }
+    const claudeHelp = await runCcdist(['run', '--', '--help'], { env: { ...env, STUB_ARGV_REPORT: report }, cwd: work() });
+    assert.equal(claudeHelp.code, 0);
+    assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), ['--help']);
+    for (const args of [['run', '-h'], ['run', '--help'], ['--help']]) {
+      const r = await runCcdist(args, { env: { ...env, CCDIST_HOME: join(root, 'help-without-login') }, cwd: work() });
+      assert.equal(r.code, 0);
+      assert.match(r.stdout, /ccdist run/);
+    }
+  });
+
+  it('persists safe permissions after child exit and loads them into the next isolated run', async () => {
+    const settings = { permissions: { defaultMode: 'acceptEdits', allow: ['Bash', 'Edit'], deny: ['Read(.env)'] }, apiKeyHelper: 'secret-helper', env: { ANTHROPIC_API_KEY: 'sk-ant-test-secret' }, hooks: { Stop: [] }, accessToken: 'secret' };
+    const first = await runCcdist(['run', '-p', 'first'], { env: { ...env, STUB_SETTINGS_UPDATE: JSON.stringify(settings) }, cwd: work() });
+    assert.equal(first.code, 0, fail(first, 'first run'));
+    const saved = join(root, 'state', 'claude-settings.json');
+    assert.deepEqual(JSON.parse(readFileSync(saved, 'utf8')), { permissions: settings.permissions });
+    assert.equal(treeModes(join(root, 'state'))['claude-settings.json']?.mode, 0o600);
+    const report = join(root, 'settings-report.json');
+    const second = await runCcdist(['run', '--', '-p', 'second'], { env: { ...env, STUB_SETTINGS_REPORT: report }, cwd: work() });
+    assert.equal(second.code, 0, fail(second, 'second run'));
+    assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), { permissions: settings.permissions });
+    assert.deepEqual(runsLeft(root), []);
   });
 });
 

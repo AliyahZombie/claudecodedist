@@ -93,7 +93,7 @@ export function createApp(config: ServerConfig, opts: AppOptions = {}): App {
     const requestId = uuid();
     const started = Date.now();
     const rawUrl = req.url ?? '/';
-    if (config.logRequests) {
+    if (config.logRequests && !(rawUrl === FORWARD_PREFIX || rawUrl.startsWith(`${FORWARD_PREFIX}/`))) {
       // Attach before handlers can finish a short response and emit `close`.
       // Log only the route key/path, method, status and internal request id.
       res.once('close', () => s.log(`req=${requestId} ${req.method} ${(req.url ?? '').split('?')[0]?.slice(0, 128)} status=${res.statusCode} ms=${Date.now() - started}`));

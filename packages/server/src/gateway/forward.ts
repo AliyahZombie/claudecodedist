@@ -16,7 +16,10 @@ import {
   CcdError,
   FORWARD_HEADERS,
   isValidTargetHost,
+  MANAGED_HOSTS,
+  OAUTH_BETA,
   parseForwardTarget,
+  redactString,
   RESPONSE_HEADERS,
   UsageAccumulator,
 } from '@ccdist/shared';
@@ -44,13 +47,32 @@ function singleHeader(req: IncomingMessage, name: string): string | undefined {
   return v;
 }
 
+/**
+ * Redacted one-line forward diagnostic (`CCDIST_LOG_REQUESTS=1`): target host,
+ * method, origin-form PATH (query string never included), HTTP status and the
+ * stable error code. No headers, tokens, query values or bodies are ever logged.
+ */
+export function forwardDiagnostic(req: IncomingMessage, status: number, errorCode: string, requestId: string): string {
+  const raw = req.headers[FORWARD_HEADERS.targetHost];
+  const hostIn = typeof raw === 'string' ? raw.toLowerCase() : '';
+  const host = isValidTargetHost(hostIn) ? hostIn : '-';
+  const t = parseForwardTarget(req.url ?? '');
+  // parseForwardTarget already restricts the path to visible ASCII; cap its length
+  const path = t.ok ? redactString(t.value.path).slice(0, 160) : '-';
+  const method = /^[A-Z]{1,16}$/.test(req.method ?? '') ? (req.method as string) : '-';
+  return `forward request=${requestId} host=${host} method=${method} path=${path} status=${status} error_code=${errorCode}`;
+}
+
 export async function handleForward(s: Services, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const requestId = uuid();
+  let errorCode = 'none';
+  if (s.config.logRequests) res.once('close', () => s.log(forwardDiagnostic(req, res.statusCode, errorCode === 'none' && res.statusCode >= 400 ? `upstream_http_${res.statusCode}` : errorCode, requestId)));
   try {
     await forward(s, req, res, requestId);
   } catch (e) {
+    const code = e instanceof CcdError ? e.code : 'internal_error';
+    errorCode = code;
     if ((req.url ?? '').includes('/api/event_logging/v2/batch') || (req.url ?? '').includes('/api/eval/sdk-')) {
-      const code = e instanceof CcdError ? e.code : 'internal_error';
       s.log(`telemetry request rejected request=${requestId} code=${code}`);
     }
     if (!res.headersSent) {
@@ -101,6 +123,11 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
     }
     throw new CcdError('unsupported_capability', `pinned account does not support ${route.capability}`);
   }
+  // subscription/account endpoints (`/api/oauth/*`, …) exist only for OAuth accounts:
+  // an API key account is refused before any credential is loaded
+  if (route.oauthOnly && account.auth_type !== 'oauth') {
+    throw new CcdError('unsupported_capability', `${route.id} requires an OAuth (subscription) upstream account`);
+  }
   const profile = s.upstream.profileOf(account);
 
   if (route.kind === 'telemetry' && profile.telemetry === 'sink_200') {
@@ -121,7 +148,9 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
   }
   const isEvalPost = route.kind === 'auxiliary' && method === 'POST' && /^\/api\/eval\/sdk-[A-Za-z0-9_-]+$/.test(t.value.path);
   const normalizeTelemetry = route.kind === 'telemetry' && t.value.path === '/api/event_logging/v2/batch' && profile.telemetry === 'normalize';
-  let body = await readBody(req, isMessages ? s.config.maxMessagesBodyBytes : normalizeTelemetry || isEvalPost ? MAX_TELEMETRY_BYTES : s.config.maxRequestBodyBytes);
+  // count_tokens carries the whole conversation, like a messages request
+  const bodyLimit = isMessages || route.id === 'count_tokens' ? s.config.maxMessagesBodyBytes : normalizeTelemetry || isEvalPost ? MAX_TELEMETRY_BYTES : s.config.maxRequestBodyBytes;
+  let body = await readBody(req, bodyLimit);
 
   // anonymous auxiliary/telemetry calls (`mirror` policy) never load or refresh the account credential
   const cred = needsUpstreamCredential(route.upstreamAuth, clientAuthenticated) ? await s.credentials.getValidCredential(account.id) : {};
@@ -157,10 +186,14 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
 
   const origin = resolveOrigin(s.config, route.host);
   const canMapHeaderSession = isMessages ? bodyRewriteAllowed(profile) : profile.mode === 'normalize' || normalizeTelemetry;
+  const authHeaders = upstreamAuthHeaders(account.auth_type, route.host, cred, s.config, route.upstreamAuth, clientAuthenticated, t.value.path);
+  // api.anthropic.com only accepts an OAuth bearer together with the OAuth beta token
+  const oauthBearer = route.host === MANAGED_HOSTS.api && authHeaders.some(([k]) => k === 'authorization');
   const hp = buildUpstreamHeaders({
     rawHeaders: req.rawHeaders,
     profile,
-    authHeaders: upstreamAuthHeaders(account.auth_type, route.host, cred, s.config, route.upstreamAuth, clientAuthenticated),
+    authHeaders,
+    requiredBetas: oauthBearer ? [OAUTH_BETA] : [],
     hostHeader: origin.hostHeader,
     bodyModified: modified,
     maxStainlessTimeoutSec: s.config.maxStainlessTimeoutSec,

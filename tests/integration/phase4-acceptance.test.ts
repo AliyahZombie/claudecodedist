@@ -575,7 +575,7 @@ describe('phase 4 · two users run `ccdist run` concurrently; security, redactio
       const r = await cc(who, ['logout']);
       assert.equal(r.code, 0, r.stderr);
     }
-    assert.ok(h.logs.some((l) => l.includes('/gateway/forward')), 'request logging was on');
+    assert.ok(h.logs.some((l) => l.startsWith('forward ') && l.includes('host=api.anthropic.com')), 'request logging was on');
     const db = h.app.services.db;
     const corpus: [string, string][] = [
       ['server log', h.logs.join('\n')],
@@ -676,8 +676,10 @@ describe(`phase 4 · real Claude Code 2.1.337: auxiliary/telemetry endpoints, tw
         assert.equal(data.auth.account_uuid, account.account_uuid);
         assert.equal(data.auth.organization_uuid, account.organization_uuid);
         assert.equal(data.env.platform, 'ccdist');
-        assert.equal(data.env.node_version, 'node');
-        assert.equal(data.env.version, '0.1.0');
+        // Native events can omit optional runtime/version fields. The gateway
+        // normalizes fields that exist; it does not invent producer metadata.
+        for (const field of ['node_version', 'runtime', 'runtime_version']) if (field in data.env) assert.equal(data.env[field], 'node');
+        for (const field of ['version', 'version_base', 'cli_version']) if (field in data.env) assert.equal(data.env[field], '0.1.0');
         assert.equal(data.env.arch, process.arch === 'ia32' ? 'x32' : process.arch);
         assert.equal(data.env.terminal, 'unknown');
         assert.equal(data.env.linux_distro_id, undefined);
