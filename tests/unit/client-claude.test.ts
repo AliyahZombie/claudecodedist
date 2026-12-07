@@ -27,12 +27,8 @@ import { auditHashes, CCDIST_MAIN, REAL_CLAUDE_BIN, REAL_CLAUDE_FILES } from '..
 const base = mkdtempSync(join(tmpdir(), 'ccdist-unit-claude-'));
 const mode = (p: string) => lstatSync(p).mode & 0o777;
 let hashesBefore: Record<string, string | null> = {};
-before(async () => {
-  hashesBefore = await auditHashes(REAL_CLAUDE_FILES);
-});
 after(async () => {
   rmSync(base, { recursive: true, force: true });
-  assert.deepEqual(await auditHashes(REAL_CLAUDE_FILES), hashesBefore, 'real ~/.claude files unchanged');
 });
 
 const CAPS = { messages: true, nativeProfile: true, remoteSettings: true, policyLimits: true, mcpCatalog: true, mcpProxy: true, nativeStoredLogin: true, ccAuxiliary: true };

@@ -36,6 +36,7 @@ import { buildUpstreamHeaders, checkRequestFraming, filterResponseHeaders, hasSi
 import { handleOAuthToken } from './oauth-token.js';
 import { mappedIdentity } from './profiles.js';
 import { matchRoute, type RouteMatch } from './routes.js';
+import { MAX_TELEMETRY_BYTES, normalizeTelemetryBody } from './telemetry.js';
 
 function singleHeader(req: IncomingMessage, name: string): string | undefined {
   const v = req.headers[name];
@@ -48,6 +49,10 @@ export async function handleForward(s: Services, req: IncomingMessage, res: Serv
   try {
     await forward(s, req, res, requestId);
   } catch (e) {
+    if ((req.url ?? '').includes('/api/event_logging/v2/batch') || (req.url ?? '').includes('/api/eval/sdk-')) {
+      const code = e instanceof CcdError ? e.code : 'internal_error';
+      s.log(`telemetry request rejected request=${requestId} code=${code}`);
+    }
     if (!res.headersSent) {
       req.resume();
       sendError(res, e, requestId, 'anthropic');
@@ -99,7 +104,7 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
   const profile = s.upstream.profileOf(account);
 
   if (route.kind === 'telemetry' && profile.telemetry === 'sink_200') {
-    await readBody(req, s.config.maxRequestBodyBytes);
+    await readBody(req, MAX_TELEMETRY_BYTES);
     sendJson(res, 200, {}, { [RESPONSE_HEADERS.requestId]: requestId });
     return;
   }
@@ -114,7 +119,9 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
   if (isMessages && !(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
     throw new CcdError('unsupported_media_type', 'messages requests must be application/json');
   }
-  let body = await readBody(req, isMessages ? s.config.maxMessagesBodyBytes : s.config.maxRequestBodyBytes);
+  const isEvalPost = route.kind === 'auxiliary' && method === 'POST' && /^\/api\/eval\/sdk-[A-Za-z0-9_-]+$/.test(t.value.path);
+  const normalizeTelemetry = route.kind === 'telemetry' && t.value.path === '/api/event_logging/v2/batch' && profile.telemetry === 'normalize';
+  let body = await readBody(req, isMessages ? s.config.maxMessagesBodyBytes : normalizeTelemetry || isEvalPost ? MAX_TELEMETRY_BYTES : s.config.maxRequestBodyBytes);
 
   // anonymous auxiliary/telemetry calls (`mirror` policy) never load or refresh the account credential
   const cred = needsUpstreamCredential(route.upstreamAuth, clientAuthenticated) ? await s.credentials.getValidCredential(account.id) : {};
@@ -137,9 +144,19 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
     body = r.body;
     modified = r.modified;
   }
+  if (normalizeTelemetry || (isEvalPost && profile.telemetry === 'normalize')) {
+    body = normalizeTelemetryBody(body, singleHeader(req, 'content-encoding'), route.kind === 'telemetry' ? 'events' : 'eval', {
+      profile,
+      deviceId: auth.session.device_id,
+      userId: auth.user.id,
+      account: sessionAccountContext(auth.session),
+      mapSessionId: mapSession,
+    });
+    modified = true;
+  }
 
   const origin = resolveOrigin(s.config, route.host);
-  const canMapHeaderSession = isMessages ? bodyRewriteAllowed(profile) : profile.mode === 'normalize';
+  const canMapHeaderSession = isMessages ? bodyRewriteAllowed(profile) : profile.mode === 'normalize' || normalizeTelemetry;
   const hp = buildUpstreamHeaders({
     rawHeaders: req.rawHeaders,
     profile,

@@ -45,6 +45,37 @@ The inventory below is limited to this startup and one conversation. A missing r
 
 No Statsig, GrowthBook, Sentry, OTel, standalone telemetry, or version-check host was seen in the captured inference run. `auth status --json` did not add an inference request. Nonessential analytics were reported disabled by the CLI in these non-interactive test runs, so this run cannot inventory analytics traffic. Do not assume these services are absent in an interactive session or another build.
 
+## Event logging and evaluation payloads
+
+The isolated Claude Code 2.1.337 run uses the real executable with `CCDIST_HOME` and XDG directories rooted in a throwaway test directory. The configured HTTPS proxy terminates at the local gateway and the only upstream is the local mock. Captures contain no credentials and no real user config is read.
+
+In this isolated run, observed calls were `POST /api/event_logging/v2/batch` and `POST /api/eval/sdk-<opaque-id>`; no eval GET was emitted. The eval POST had no query parameters and a JSON `attributes` object. Neither request used `Content-Encoding` (identity encoding); both had `application/json`. The event POST also carried `x-service-name`. Standard request headers included `accept`, `accept-encoding`, `anthropic-beta`, `authorization`, `content-length`, `content-type`, `host`, and `user-agent`. The gateway's own `x-ccdist-*` authentication/envelope headers were present only on ingress and stripped before the mock upstream. Credential/header values, opaque SDK identifiers, and any machine-specific strings are omitted here. Other builds may use gzip, which the gateway decodes within a 2 MiB output bound and removes stale framing/encoding headers after reserialization.
+
+The captured event envelope is an object with `events[]`; each event has `event_type` and `event_data`. Captured `event_data` keys were `event_name`, `client_timestamp`, `model`, `session_id`, `user_type`, `betas`, `env`, `entrypoint`, `is_interactive`, `client_type`, `process`, `additional_metadata`, `auth`, `event_id`, and `device_id`. `env` keys were `platform`, `node_version`, `terminal`, `package_managers`, `runtimes`, `is_running_with_bun`, `is_ci`, `is_claubbit`, `is_github_action`, `is_claude_code_action`, `is_claude_ai_auth`, `version`, `arch`, `is_claude_code_remote`, `deployment_environment`, `is_conductor`, `version_base`, `build_time`, `is_local_agent_mode`, `linux_distro_id`, `linux_distro_version`, `linux_kernel`, `platform_raw`, and `shell`. `auth` contained `organization_uuid` and `account_uuid`; `process` and `additional_metadata` were JSON-encoded strings in the captured build. The captured eval attributes were `id`, `sessionId`, `deviceID`, `platform`, `organizationUUID`, `accountUUID`, `userType`, `rateLimitTier`, `appVersion`, and `entrypoint`; sibling fields were `forcedVariations`, `forcedFeatures`, and `url`. The schema is extensible, so unknown business fields are preserved while known client-feature fields are rewritten and local machine fields are removed. Example, with all values replaced by schema labels:
+
+```json
+{
+  "events": [
+    {
+      "event_type": "<event type>",
+      "event_data": {
+        "event_name": "<event name>",
+        "client_timestamp": "<timestamp>",
+        "model": "<model>",
+        "session_id": "<session identifier>",
+        "env": { "platform": "<platform>", "node_version": "<runtime>", "terminal": "<terminal>", "version": "<CLI version>", "arch": "<architecture>" },
+        "process": "<serialized process metadata>",
+        "additional_metadata": "<serialized client metadata>",
+        "auth": { "organization_uuid": "<organization UUID>", "account_uuid": "<account UUID>" },
+        "device_id": "<device identifier>"
+      }
+    }
+  ]
+}
+```
+
+The ingress event body is not logged or persisted. Default `telemetry: "normalize"` maps device/user/account/organization identities to the service session and pinned account context, maps event session IDs through the same `identity_mappings` used by `/v1/messages` metadata and `x-claude-code-session-id`, normalizes environment values using account profile policy, and removes host/path/PID fields. Explicit legacy `forward` and `sink_200` values remain supported.
+
 ## 3. Credential loading findings
 
 The installed build's `claude auth status --json` distinguished these isolated states:

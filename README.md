@@ -115,7 +115,8 @@ ccdist-server list-upstreams
 | `body.billingHeader` | **`preserve`** / `reject_if_rewrite_needed` | `x-anthropic-billing-header` 与 `cch` 默认逐字节保留；`rewrite_authorized` 会被拒绝 |
 | `body.malformedUserId` | **`preserve`** / `reject` | |
 | `body.forceBytePassthrough` | `false` | 设为 `true` 时请求体逐字节透传，不做任何修改 |
-| `telemetry` | **`sink_200`** / `forward` | 遥测路由：网关直接返回 `200 {}`（不外发设备/会话遥测），或带账号策略转发 |
+| `telemetry` | **`normalize`** / `forward` / `sink_200` | 遥测策略：默认解析并归一客户端特征后上送；`forward` 原样转发；`sink_200` 本地返回 `200 {}` |
+| `telemetryNormalization` | `os`、`arch`、`platform`、`runtime`、`cliVersion`、`terminal`、`removeLocalPaths` | 账号级规范值和本机路径清理策略；省略时使用网关统一值 |
 
 **capabilities**：`messages`、`nativeProfile`、`remoteSettings`、`policyLimits`、`mcpCatalog`、`mcpProxy`、`nativeStoredLogin`、`ccAuxiliary`。OAuth 账号默认开启除 `nativeStoredLogin` 之外的全部能力。API Key 账号默认只开 `messages`，可以另外开启 `ccAuxiliary`（辅助端点绝不会收到 API Key）。
 
@@ -168,7 +169,7 @@ ccdist logout [--purge-ca]      # 吊销控制会话及其全部 run 会话，�
 | `GET api/api/claude_cli/bootstrap` | 转发（`ccAuxiliary`） | `mirror` |
 | `GET api/api/claude_code_penguin_mode` | 转发（`ccAuxiliary`） | `mirror` |
 | `GET api/api/directory/server-urls` | 转发（`ccAuxiliary`） | `mirror` |
-| `POST api/api/event_logging/v2/batch` | `telemetry`：默认 `sink_200` 返回 `200 {}`，配置为 `forward` 时才转发 | `mirror` |
+| `POST api.anthropic.com/api/event_logging/v2/batch` | `telemetry`：默认 `normalize` 后转发；`forward` 原样转发，`sink_200` 返回 `200 {}` | `mirror` |
 
 `mirror`：只有原版 CLI 自己携带了 Bearer 的请求，网关才会注入账号的 OAuth 凭据；CLI 匿名发出的请求（2.1.337 的 `server-urls` 就是这样）会被干净地转发，不附带任何上游凭据。API Key 永远只发给 `/v1/messages`。
 
@@ -225,4 +226,4 @@ npm run clean
 - **本地文件权限**：`~/.ccdist` 下的目录为 `0700`，文件（凭据、CA 私钥、run 配置）为 `0600`。网关令牌只写入本 run 的隔离配置目录，run 结束后删除。
 - **本地代理**：只监听 `127.0.0.1` 的随机端口，必须提供 256 位代理口令；只对受管域名终止 TLS，并校验 SNI、Host 和端口；默认拒绝私网地址或 DNS 重绑定目标的原始隧道。
 - **真实配置隔离**：`ccdist` 不读取、复制或修改用户的 `~/.claude`、`~/.claude.json`、`~/.claude/.credentials.json`。仍需注意：2.1.337 还会读取隔离目录之外的一些凭据来源，例如 `ANTHROPIC_API_KEY` 等环境变量。`ccdist run` 会在启动子进程前清除这些变量；如果检测到外部凭据文件存在，会发出警告（只检查文件是否存在，不读取内容）。
-- **遥测**：默认 `sink_200`，事件批量上报不会离开网关。只有为账号显式配置 `telemetry: "forward"` 时才会转发。
+- **遥测**：`POST /api/event_logging/v2/batch` 默认有界解析并归一设备、会话、账号、组织和环境特征后送到上游；本机路径等字段会移除。`forward` 保留原样透传兼容，`sink_200` 则完全在网关应答。`/api/eval/sdk-*` 的 POST attributes 使用相同归一规则。

@@ -108,12 +108,20 @@ export interface EgressProfile {
     /** force byte-for-byte body passthrough regardless of other body settings */
     forceBytePassthrough?: boolean;
   };
+  telemetryNormalization: {
+    os: string;
+    arch: string;
+    platform: string;
+    runtime: string;
+    cliVersion: string;
+    terminal: string;
+    removeLocalPaths: boolean;
+  };
   /**
-   * Managed telemetry routes (e.g. `POST /api/event_logging/v2/batch`): `sink_200`
-   * (default) answers `200 application/json {}` at the gateway and never contacts
-   * the upstream; `forward` relays the batch with the route's auth policy.
+   * Managed telemetry routes: normalize structured client features and send them,
+   * relay explicitly, or answer locally without sending.
    */
-  telemetry: 'forward' | 'sink_200';
+  telemetry: 'normalize' | 'forward' | 'sink_200';
 }
 
 export const DEFAULT_EGRESS_PROFILE: EgressProfile = {
@@ -122,7 +130,8 @@ export const DEFAULT_EGRESS_PROFILE: EgressProfile = {
   mode: 'passthrough',
   headers: { sdkIdentity: 'preserve', requestClass: 'preserve', correlation: 'preserve' },
   body: { metadataIdentity: 'preserve', billingHeader: 'preserve', malformedUserId: 'preserve' },
-  telemetry: 'sink_200',
+  telemetry: 'normalize',
+  telemetryNormalization: { os: 'gateway', arch: 'gateway', platform: 'gateway', runtime: 'node', cliVersion: 'gateway', terminal: 'none', removeLocalPaths: true },
 };
 
 const HEADER_TOKEN_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$/;
@@ -161,7 +170,7 @@ function checkKeys(o: JsonRecord, allowed: string[], path: string): void {
 export function parseEgressProfile(v: unknown): EgressProfile {
   if (v === undefined || v === null) return structuredClone(DEFAULT_EGRESS_PROFILE);
   if (!isRecord(v)) throw new CcdError('validation_failed', 'egress_profile must be an object');
-  checkKeys(v, ['id', 'version', 'mode', 'headers', 'body', 'telemetry'], 'egress_profile');
+  checkKeys(v, ['id', 'version', 'mode', 'headers', 'body', 'telemetry', 'telemetryNormalization'], 'egress_profile');
   const id = v['id'] === undefined ? 'custom' : v['id'];
   if (typeof id !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(id)) throw new CcdError('validation_failed', 'egress_profile.id invalid');
   const version = v['version'] === undefined ? 1 : v['version'];
@@ -209,6 +218,20 @@ export function parseEgressProfile(v: unknown): EgressProfile {
       if (!headers.betaAllowlist.includes(r)) throw new CcdError('validation_failed', `betaRequired token ${r} is not in betaAllowlist`);
     }
   }
-  const telemetry = pickEnum(v, 'telemetry', ['forward', 'sink_200'] as const, DEFAULT_EGRESS_PROFILE.telemetry, 'egress_profile');
-  return { id, version, mode, headers, body, telemetry };
+  const telemetry = pickEnum(v, 'telemetry', ['normalize', 'forward', 'sink_200'] as const, DEFAULT_EGRESS_PROFILE.telemetry, 'egress_profile');
+  const tn = v['telemetryNormalization'] === undefined ? {} : v['telemetryNormalization'];
+  if (!isRecord(tn)) throw new CcdError('validation_failed', 'egress_profile.telemetryNormalization must be an object');
+  checkKeys(tn, ['os', 'arch', 'platform', 'runtime', 'cliVersion', 'terminal', 'removeLocalPaths'], 'egress_profile.telemetryNormalization');
+  const telemetryNormalization = { ...DEFAULT_EGRESS_PROFILE.telemetryNormalization };
+  for (const key of ['os', 'arch', 'platform', 'runtime', 'cliVersion', 'terminal'] as const) {
+    if (tn[key] !== undefined) {
+      if (typeof tn[key] !== 'string' || !VALUE_RE.test(tn[key] as string)) throw new CcdError('validation_failed', `egress_profile.telemetryNormalization.${key} invalid`);
+      telemetryNormalization[key] = tn[key] as string;
+    }
+  }
+  if (tn['removeLocalPaths'] !== undefined) {
+    if (typeof tn['removeLocalPaths'] !== 'boolean') throw new CcdError('validation_failed', 'telemetryNormalization.removeLocalPaths must be boolean');
+    telemetryNormalization.removeLocalPaths = tn['removeLocalPaths'];
+  }
+  return { id, version, mode, headers, body, telemetry, telemetryNormalization };
 }

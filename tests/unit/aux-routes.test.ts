@@ -96,8 +96,8 @@ describe('upstream auth policies', () => {
     assert.equal(parseCapabilities(undefined, 'api_key').ccAuxiliary, false);
     assert.equal(parseCapabilities({ ccAuxiliary: true }, 'api_key').ccAuxiliary, true, 'allowed: mirror never sends the key');
     assert.equal(parseCapabilities({ messages: true }, 'oauth').ccAuxiliary, true, 'stored capability JSON without the key keeps the default');
-    assert.equal(DEFAULT_EGRESS_PROFILE.telemetry, 'sink_200');
-    assert.equal(parseEgressProfile({}).telemetry, 'sink_200');
+    assert.equal(DEFAULT_EGRESS_PROFILE.telemetry, 'normalize');
+    assert.equal(parseEgressProfile({}).telemetry, 'normalize');
     assert.equal(parseEgressProfile({ telemetry: 'forward' }).telemetry, 'forward');
     assert.equal(parseEgressProfile(undefined).body.billingHeader, 'preserve', 'billing header / cch preserved by default');
   });

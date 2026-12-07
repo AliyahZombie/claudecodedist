@@ -11,7 +11,7 @@
  *     run sessions): no crosstalk, exact per-user usage, admin total = A + B;
  *     plus the security / redaction / permission audit over that whole flow;
  *  4. the real Claude Code 2.1.337 (when installed): two concurrent runs, all
- *     five auxiliary endpoints answered, zero gateway 401/404, event logging sunk.
+ *     five auxiliary endpoints answered, zero gateway 401/404, normalized event logging forwarded.
  *
  * Nothing here reads the user's real ~/.claude*; no real upstream is contacted.
  */
@@ -28,7 +28,7 @@ import { ensureCa, LeafIssuer, Paths, RunBearer, startLoopbackProxy, type Loopba
 import { allRows, getRow } from '@ccdist/server';
 import { DEFAULT_NATIVE_CLIENT_ID, type RunSessionResponse } from '@ccdist/shared';
 import { proxyStats, REAL_CLAUDE_BIN, runCcdist, treeModes, type CliResult } from '../helpers/ccdist.js';
-import { EXPECTED_TOTAL, fullSse, messagesBody } from '../helpers/fixtures.js';
+import { CC_SESSION_ID, EXPECTED_TOTAL, fullSse, messagesBody } from '../helpers/fixtures.js';
 import { json, startHarness, waitFor, type Harness } from '../helpers/harness.js';
 import { MULTI_STUB } from '../helpers/multi-stub.js';
 import { basicAuth, TunnelAgent, tunnelStream } from '../helpers/proxy.js';
@@ -64,7 +64,7 @@ describe('phase 4 · CC 2.1.337 auxiliary + telemetry routes at the gateway', ()
     const acct = await h.addAccount({ name: 'aux' });
     acctId = acct.id;
     assert.equal(acct.capabilities.ccAuxiliary, true, 'OAuth accounts support the auxiliary helpers by default');
-    assert.equal(acct.egress_profile.telemetry, 'sink_200', 'telemetry is sunk by default');
+    assert.equal(acct.egress_profile.telemetry, 'normalize', 'telemetry is normalized and forwarded by default');
     const m = await h.createMember('aux-user', acct.id);
     run = m.run;
     userId = m.user.id;
@@ -83,7 +83,12 @@ describe('phase 4 · CC 2.1.337 auxiliary + telemetry routes at the gateway', ()
       assert.equal(up.host, API);
       assert.equal(up.headers.authorization, 'Bearer upstream-access-initial-aux', c.id);
       assert.equal(up.headers['user-agent'], 'claude-cli/2.1.337 (external, sdk-cli)');
-      if ('body' in c) assert.equal(up.body.toString(), c.body, 'body bytes preserved');
+      if ('body' in c) {
+        const forwarded = JSON.parse(up.body.toString());
+        const original = JSON.parse(c.body);
+        assert.equal(forwarded.attributes.id, userId, 'eval SDK identity is mapped to the service user');
+        assert.notEqual(forwarded.attributes.id, original.attributes.id);
+      }
       const raw = JSON.stringify(up.rawHeaders);
       assert.ok(!raw.includes('ccd_') && !/x-ccdist-/i.test(raw), `${c.id}: no gateway token / envelope header upstream`);
     }
@@ -101,16 +106,23 @@ describe('phase 4 · CC 2.1.337 auxiliary + telemetry routes at the gateway', ()
     }
   });
 
-  it('event_logging batch: sink_200 by default (never reaches the upstream), forward on request; always run-authenticated', async () => {
+  it('event_logging batch: normalize by default, explicit forward and sink_200; always run-authenticated', async () => {
     const batch = JSON.stringify({ events: [{ event_type: 'ClaudeCodeInternalEvent', event_data: { device_id: 'dev-1', session_id: 's-1' } }] });
     const n = h.mock.requests.length;
-    const sink = await h.forward(run, { path: EVENT_LOGGING, body: batch });
-    assert.equal(sink.status, 200);
-    assert.match(String(sink.headers['content-type']), /^application\/json/);
-    assert.deepEqual(json(sink), {});
+    const normalized = await h.forward(run, { path: EVENT_LOGGING, body: batch });
+    assert.equal(normalized.status, 200);
+    assert.equal(h.mock.requests.length, n + 1);
+    const normalizedBody = JSON.parse(h.mock.requests.at(-1)!.body.toString());
+    assert.equal(normalizedBody.events[0].event_data.device_id, getRow<{ device_id: string }>(h.app.services.db, "SELECT device_id FROM client_sessions WHERE run_id=?", run.run_id)!.device_id);
+    assert.notEqual(normalizedBody.events[0].event_data.session_id, 's-1');
+    assert.equal(h.mock.requests.at(-1)!.headers['content-encoding'], undefined);
+    assert.equal(Number(h.mock.requests.at(-1)!.headers['content-length']), h.mock.requests.at(-1)!.body.length);
+    const beforeMalformed = h.mock.requests.length;
+    assert.equal((await h.forward(run, { path: EVENT_LOGGING, body: '{not-json' })).status, 400);
+    assert.equal(h.mock.requests.length, beforeMalformed, 'malformed event data never falls back to forwarding');
     const sinkRun = await h.forward(run, { path: EVENT_LOGGING, body: batch, headers: { 'x-ccdist-auth-source': 'run' } });
     assert.equal(sinkRun.status, 200);
-    assert.equal(h.mock.requests.length, n, 'sink_200 never contacts the upstream (no device/session telemetry leaves the gateway)');
+    assert.equal(h.mock.requests.length, n + 2, 'run-authenticated event batch reaches mock after normalization');
 
     const anon = await h.forward(run, { path: EVENT_LOGGING, body: batch, headers: { authorization: '' } });
     assert.equal(anon.status, 401, 'the sink still requires a run session');
@@ -125,13 +137,29 @@ describe('phase 4 · CC 2.1.337 auxiliary + telemetry routes at the gateway', ()
     assert.equal(json(fwd).accepted, true);
     let up = h.mock.requests.at(-1)!;
     assert.equal(up.url, EVENT_LOGGING);
-    assert.equal(up.body.toString(), batch, 'forwarded batch is byte-identical');
+    assert.equal(up.body.toString(), batch, 'explicit forward preserves body bytes');
     assert.equal(up.headers.authorization, 'Bearer upstream-access-initial-aux', 'mirror policy: the CLI authenticated it');
     await h.forward(run, { path: EVENT_LOGGING, body: batch, headers: { 'x-ccdist-auth-source': 'run' } });
     up = h.mock.requests.at(-1)!;
     assert.equal(up.headers.authorization, undefined, 'anonymous batch stays anonymous');
     assert.equal(usageCount(h, userId), 0);
     await h.api(h.adminToken, 'PATCH', `/api/admin/upstream-accounts/${acctId}`, { egress_profile: { telemetry: 'sink_200' } });
+    const beforeSink = h.mock.requests.length;
+    const sunk = await h.forward(run, { path: EVENT_LOGGING, body: batch });
+    assert.equal(sunk.status, 200);
+    assert.deepEqual(json(sunk), {});
+    assert.equal(h.mock.requests.length, beforeSink, 'explicit sink_200 never reaches upstream');
+
+    await h.api(h.adminToken, 'PATCH', `/api/admin/upstream-accounts/${acctId}`, { egress_profile: { mode: 'normalize', telemetry: 'normalize', body: { metadataIdentity: 'service_owned' }, headers: { correlation: 'pseudonymize' } } });
+    await h.forward(run, { path: '/v1/messages', body: messagesBody(), headers: { 'x-claude-code-session-id': CC_SESSION_ID, 'x-test-scenario': 'json' } });
+    const msgUp = h.mock.messagesRequests().at(-1)!;
+    const rewritten = JSON.parse(msgUp.body.toString()).metadata.user_id;
+    const messagesIdentity = JSON.parse(rewritten).session_id;
+    const headerIdentity = msgUp.headers['x-claude-code-session-id'];
+    assert.equal(messagesIdentity, headerIdentity);
+    const correlated = await h.forward(run, { path: EVENT_LOGGING, body: JSON.stringify({ events: [{ event_type: 'sample', event_data: { session_id: CC_SESSION_ID } }] }) });
+    assert.equal(correlated.status, 200);
+    assert.equal(JSON.parse(h.mock.requests.at(-1)!.body.toString()).events[0].event_data.session_id, messagesIdentity);
   });
 
   it('rejects look-alike paths, wrong methods and forged auth-source values', async () => {
@@ -163,7 +191,7 @@ describe('phase 4 · CC 2.1.337 auxiliary + telemetry routes at the gateway', ()
     const off = await h.forward(krun, { method: 'GET', path: '/api/claude_cli/bootstrap' });
     assert.equal(off.status, 409);
     assert.equal(json(off).error.type, 'invalid_request_error');
-    assert.equal((await h.forward(krun, { path: EVENT_LOGGING, body: '{}' })).status, 200, 'telemetry sink works for every account');
+    assert.equal((await h.forward(krun, { path: EVENT_LOGGING, body: '{"events":[]}' })).status, 200, 'normalized telemetry works for every account');
 
     const p = await h.api(h.adminToken, 'PATCH', `/api/admin/upstream-accounts/${acct.id}`, { capabilities: { ccAuxiliary: true }, egress_profile: { telemetry: 'forward' } });
     assert.equal(p.status, 200);
@@ -332,7 +360,7 @@ describe('phase 4 · two hops: client → loopback proxy → gateway → mock up
     assert.equal(JSON.parse(r.body.toString()).mockAuth, false, 'forwarded without an upstream credential');
     assert.equal(proxy.stats.runBearerAttached, before + 1);
     assert.notEqual(lastUsed(run.access_token), null, 'authenticated at the gateway with the run bearer');
-    assert.equal((await via('POST', API, EVENT_LOGGING, { 'content-type': 'application/json' }, '{"events":[]}')).status, 200, 'telemetry sink via the run bearer');
+    assert.equal((await via('POST', API, EVENT_LOGGING, { 'content-type': 'application/json' }, '{"events":[]}')).status, 200, 'telemetry normalize via the run bearer');
 
     // 2. the CLI refreshes through the proxy → the proxy adopts the new access token
     const refresh = JSON.stringify({ grant_type: 'refresh_token', refresh_token: run.refresh_token, client_id: DEFAULT_NATIVE_CLIENT_ID });
@@ -492,7 +520,13 @@ describe('phase 4 · two users run `ccdist run` concurrently; security, redactio
       assert.equal(ups.length, users[who].msgs);
       for (const m of ups) assert.equal(m.headers.authorization, `Bearer upstream-access-initial-acct-p4${who.toLowerCase()}`, `${who}'s requests use ${who}'s account only`);
     }
-    assert.ok(!h.mock.requests.some((m) => m.url.startsWith(EVENT_LOGGING)), 'event logging sunk at the gateway');
+    const realTelemetry = h.mock.requests.filter((m) => m.url.startsWith(EVENT_LOGGING));
+    assert.ok(realTelemetry.length >= 1, 'normalized event logging reaches mock upstream');
+    for (const m of realTelemetry) {
+      const body = JSON.parse(m.body.toString());
+      assert.ok(Array.isArray(body.events));
+      assert.ok(!JSON.stringify(body).includes('/home/') && !JSON.stringify(body).includes('/Users/'));
+    }
     const anon = h.mock.requests.filter((m) => m.url === '/api/directory/server-urls');
     assert.equal(anon.length, 2);
     for (const m of anon) assert.equal(m.headers.authorization, undefined);
@@ -625,9 +659,44 @@ describe(`phase 4 · real Claude Code 2.1.337: auxiliary/telemetry endpoints, tw
     }
   });
 
-  it('upstream view: event logging never left the gateway (sink_200); anonymous helpers stayed anonymous; no gateway token upstream', () => {
+  it('upstream view: telemetry was normalized; anonymous helpers stayed anonymous; no gateway token upstream', () => {
     const reqs = h.mock.requests;
-    assert.ok(!reqs.some((r) => r.url.startsWith(EVENT_LOGGING)), 'sink_200 kept telemetry at the gateway');
+    const telemetry = reqs.filter((r) => r.url.startsWith(EVENT_LOGGING));
+    assert.ok(telemetry.length >= 1);
+    const serviceSessions = allRows<{ device_id: string; user_id: string; account_context_json: string }>(h.app.services.db, "SELECT device_id,user_id,account_context_json FROM client_sessions WHERE kind='run'");
+    for (const r of telemetry) {
+      const body = JSON.parse(r.body.toString());
+      assert.ok(Array.isArray(body.events));
+      for (const event of body.events) {
+        const data = event.event_data;
+        const owner = serviceSessions.find((s) => s.device_id === data.device_id);
+        assert.ok(owner, 'event device ID belongs to a gateway run session');
+        assert.equal(data.session_id.length > 0, true);
+        const account = JSON.parse(owner.account_context_json);
+        assert.equal(data.auth.account_uuid, account.account_uuid);
+        assert.equal(data.auth.organization_uuid, account.organization_uuid);
+        assert.equal(data.env.platform, 'ccdist');
+        assert.equal(data.env.node_version, 'node');
+        assert.equal(data.env.version, '0.1.0');
+        assert.equal(data.env.arch, process.arch === 'ia32' ? 'x32' : process.arch);
+        assert.equal(data.env.terminal, 'unknown');
+        assert.equal(data.env.linux_distro_id, undefined);
+        assert.equal(data.env.linux_kernel, undefined);
+        assert.ok(!JSON.stringify(data).includes('/home/') && !JSON.stringify(data).includes('/Users/'));
+      }
+    }
+    const evals = reqs.filter((r) => r.url.startsWith('/api/eval/sdk-'));
+    assert.ok(evals.length >= 1);
+    for (const r of evals) {
+      const b = JSON.parse(r.body.toString());
+      const owner = serviceSessions.find((s) => s.device_id === b.attributes.deviceID);
+      assert.ok(owner);
+      assert.equal(b.attributes.id, owner.user_id);
+      assert.equal(b.attributes.organizationUUID, JSON.parse(owner.account_context_json).organization_uuid);
+      assert.equal(b.attributes.accountUUID, JSON.parse(owner.account_context_json).account_uuid);
+      assert.equal(b.attributes.platform, 'ccdist');
+      assert.equal(b.attributes.appVersion, '0.1.0');
+    }
     const anon = reqs.filter((r) => r.url === '/api/directory/server-urls');
     assert.equal(anon.length, 2);
     for (const r of anon) assert.equal(r.headers.authorization, undefined);

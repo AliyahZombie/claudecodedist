@@ -98,9 +98,10 @@ export function treeModes(dir: string): Record<string, { type: 'dir' | 'file' | 
  * rewrite ~/.claude.json at any time, so its content hash is NOT a reliable signal).
  */
 export const REAL_HOME = process.env['HOME'] ?? '/root';
+/** Real Claude config paths are named only for syscall-log checks; tests never open or hash them. */
 export const REAL_CLAUDE_FILES = [join(REAL_HOME, '.claude', '.credentials.json'), join(REAL_HOME, '.claude.json'), join(REAL_HOME, '.claude', 'settings.json')];
-/** Files stable enough for a before/after SHA-256 audit (read-only by ccdist; contents never retained). */
-export const REAL_CLAUDE_HASH_AUDIT_FILES = [join(REAL_HOME, '.claude', '.credentials.json')];
+/** Intentionally empty: the integration suite must not read any real ~/.claude* file. */
+export const REAL_CLAUDE_HASH_AUDIT_FILES: string[] = [];
 export const REAL_CLAUDE_BIN = process.env['CCDIST_TEST_CLAUDE'] ?? join(REAL_HOME, '.local/bin/claude');
 export const REAL_CLAUDE_VERSION_FILE = join(REAL_HOME, '.local/share/claude/versions/2.1.337');
 

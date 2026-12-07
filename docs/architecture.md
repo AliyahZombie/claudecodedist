@@ -113,7 +113,8 @@ interface EgressProfile {
     billingHeader: 'preserve' | 'reject_if_rewrite_needed' | 'rewrite_authorized';
     malformedUserId: 'preserve' | 'reject';
   };
-  telemetry: 'forward' | 'sink_200';
+  telemetry: 'normalize' | 'forward' | 'sink_200';
+  telemetryNormalization: { os, arch, platform, runtime, cliVersion, terminal, removeLocalPaths };
 }
 ```
 
@@ -427,12 +428,12 @@ OAuth secret payload：`{access_token,refresh_token,expires_at,refresh_expires_a
 | mcp-proxy / `/v1/mcp/*` | POST/GET/DELETE 等方法由已验证 MCP adapter 显式白名单支持；路径不可逃逸；流式结果原样转发 | access + mcp scope + 账号授权；默认不解析为 Anthropic message 用量 |
 | 已配置 telemetry host/path | `forward` 使用该路由的无密钥/授权策略；或 `sink_200` 返回固定 `200 application/json {}` | 不统计推理；sink 也必须经 run 认证 |
 | api / `GET\|POST /api/eval/sdk-*`、`GET /api/claude_cli/bootstrap`、`GET /api/claude_code_penguin_mode`、`GET /api/directory/server-urls` | 2.1.337 实测辅助端点（阶段 4 补齐）；能力 `ccAuxiliary` 关闭时 409 | 任意有效 run 会话；上游认证 `mirror`：仅当 CLI 自带 Bearer 时注入账号 OAuth，匿名请求干净转发；API Key 永不发送；不计 token |
-| api / `POST /api/event_logging/v2/batch` | 2.1.337 实测遥测批量上报；按账号 `egress_profile.telemetry`：缺省 `sink_200`，`forward` 时以 `mirror` 策略转发 | 不统计推理；sink 也必须经 run 认证 |
+| api / `POST /api/event_logging/v2/batch` | 2.1.337 遥测批量上报；缺省 `normalize`：有界解析、清理本机元数据并以 `mirror` 策略上送；`forward` 原样转发；`sink_200` 在本地应答 | 不统计推理；三种模式都要求 run 认证 |
 
 表中的 api/platform/mcp-proxy 分别是 `api.anthropic.com`/`platform.claude.com`/`mcp-proxy.anthropic.com`。`/v1/mcp/*` 可能包含 SSE/长连接，复用取消/背压，但不要把 MCP 内容中的 usage 字样误算为模型用量；协议返回真正模型计费信息时需新增明确适配器。
 
 阶段 3B 实测中，2.1.337 的 `-p` 运行会向 `api.anthropic.com` 发送上表中的 5 类辅助/遥测请求，其中 `GET /api/directory/server-urls` 不带 `Authorization`。对 CLI 未带网关 Bearer 的受管请求，本地代理在发往网关的外层请求上附带本 run 当前有效的网关 access token（初始为 run 会话令牌；网关接受了 CLI 的新 Bearer，或本地 `/v1/oauth/token` 刷新成功后更新），并发送 `X-CCDist-Auth-Source: run`，网关据此按路由的 `mirror` 策略不注入上游凭据。该令牌只出现在发往网关的请求中，不进入原始隧道、非受管域名或上游；刷新端点永不附带。
-研究未观测到独立遥测主机，故默认的 `telemetryRoutes` 配置列表为空，不能声称已覆盖全部 analytics。用户明确配置 Statsig/Sentry/OTel 等主机 + path 后才受管；其他域名仍原始隧道。`sink_200` 仅适用于无业务语义的已验证遥测端点，不能覆盖 profile/settings/policy/MCP/version 的通用路径，也不能默默承诺这些服务都接受 `{}`。
+`/api/event_logging/v2/batch` 的 `normalize` 默认限制 body 为 2 MiB（gzip 解压同样有界），要求 `{events:[...]}` 结构；畸形或超限请求会拒绝，不会回退原样发送。事件和 `/api/eval/sdk-*` POST 中的设备/用户/账号/组织/会话 ID 及 OS、架构、平台、运行时、版本、终端字段按账号 `telemetryNormalization` 统一；会话 ID 使用 `identity_mappings`，与 messages body 和 `x-claude-code-session-id` 一致。绝对路径、主机名、PID 等本机字段会移除。旧 profile 中显式 `forward` 和 `sink_200` 继续有效。其他独立 telemetry 主机仍需管理员配置路由；不受管域名保持原始隧道。
 
 profile 取同一 pinned 账号真实缓存的白名单投影，`oauthAccount` 初始化和 GET 返回保持 account/org/tier 一致。网关自有 user_id 与上游 account UUID 分属不同身份域，统计始终使用认证 user_id。平台本地 refresh 只替换客户端 token，不改变 pinned account。原生登录适配器需要哪些 profile 可选字段由 fixture schema 和版本验收确定，不能从报告中未记录的值构造“实测完整字段”。
 

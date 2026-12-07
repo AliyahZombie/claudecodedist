@@ -118,6 +118,7 @@ export function buildUpstreamHeaders(input: HeaderPipelineInput): HeaderPipeline
   for (const [name, value] of pairs) {
     const lc = name.toLowerCase();
     if (HOP_BY_HOP.has(lc) || nominated.has(lc) || ALWAYS_DROP.has(lc)) continue;
+    if (input.bodyModified && (lc === 'content-encoding' || SIGNATURE_HEADERS.has(lc))) continue;
     if (DROP_PREFIXES.some((pre) => lc.startsWith(pre))) continue;
     if (input.bodyModified && SIGNATURE_HEADERS.has(lc)) continue;
     if (value.length > 8192) continue;

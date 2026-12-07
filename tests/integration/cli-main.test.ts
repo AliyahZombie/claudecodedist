@@ -98,7 +98,8 @@ describe('operator CLI and server entry point (built JS)', () => {
       const tpl = await run(['profile-template', '--preset', 'normalize'], env);
       assert.equal(tpl.mode, 'normalize');
       assert.equal(tpl.body.billingHeader, 'preserve', 'billing header / cch preserved even in the normalize preset');
-      assert.equal(tpl.telemetry, 'sink_200');
+      assert.equal(tpl.telemetry, 'normalize');
+      assert.equal(tpl.telemetryNormalization.removeLocalPaths, true);
       assert.equal((await run(['profile-template'], env)).mode, 'passthrough');
 
       const cred = JSON.stringify({ access_token: 'upstream-access-cli-flow-1234', refresh_token: 'upstream-refresh-cli-flow-5678', expires_at: Date.now() + 3_600_000 });

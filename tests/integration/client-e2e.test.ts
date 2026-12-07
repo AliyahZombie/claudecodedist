@@ -6,10 +6,9 @@
  *  2. the REAL, unmodified Claude Code 2.1.337 binary: login → status → auth status
  *     → `-p "reply ok"` (usage 15430) → expired gateway token refreshed locally →
  *     logout. The real CLI runs under `strace` (when available): no file syscall of
- *     the traced CLI may touch the user's real ~/.claude* paths. Before/after SHA-256
- *     is kept only for files no other host process rewrites (~/.claude/.credentials.json,
- *     the 2.1.337 binary); ~/.claude.json is legitimately rewritten by any other
- *     Claude session on the host, so it is audited per-child via strace, not by hash.
+ *     the traced CLI may touch the user's real ~/.claude* paths. Tests compare only
+ *     the installed binary/version file and inspect syscall logs; no ~/.claude* file
+ *     is opened, hashed, copied, or modified by the test suite.
  *
  * Everything runs under a throw-away CCDIST_HOME in the OS temp dir; no real
  * upstream is contacted (non-managed tunnels are denied, managed hosts are served
@@ -363,7 +362,13 @@ describe(`ccdist + @ccdist/server + real Claude Code 2.1.337 (${REAL_CLAUDE_BIN}
     assert.equal(ps.gatewayErrors, 0);
     const refused = Object.keys(ps.statuses).filter((k) => / (401|403|404|405|409)$/.test(k));
     assert.deepEqual(refused, [], 'no managed request (incl. CC 2.1.337 auxiliary/telemetry calls) was refused by the gateway');
-    assert.ok(!h.mock.requests.some((x) => x.url.startsWith('/api/event_logging/')), 'event logging sunk at the gateway (sink_200 default)');
+    const telemetry = h.mock.requests.filter((x) => x.url.startsWith('/api/event_logging/'));
+    assert.ok(telemetry.length >= 1, 'normalized event logging reaches the mock upstream by default');
+    for (const event of telemetry) {
+      const body = JSON.parse(event.body.toString());
+      assert.ok(Array.isArray(body.events));
+      assert.ok(!JSON.stringify(body).includes('/home/') && !JSON.stringify(body).includes('/Users/'));
+    }
 
     const msgs = h.mock.messagesRequests();
     assert.equal(msgs.length, 1, 'exactly one inference reached the (mock) upstream');
@@ -468,7 +473,7 @@ describe(`ccdist + @ccdist/server + real Claude Code 2.1.337 (${REAL_CLAUDE_BIN}
     }
   });
 
-  it("the user's real ~/.claude/.credentials.json and the 2.1.337 binary are byte-identical (read-only SHA-256)", async () => {
+  it('the installed Claude executable and version file are byte-identical (read-only SHA-256)', async () => {
     assert.deepEqual(await auditHashes(AUDIT_FILES), auditBefore);
   });
 });

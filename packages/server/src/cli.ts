@@ -62,7 +62,8 @@ egress_profile (JSON, unknown fields rejected; omitted fields take the defaults)
   body.billingHeader   preserve (default; x-anthropic-billing-header and cch kept byte-exact)
                        | reject_if_rewrite_needed   (rewrite_authorized is refused)
   body.forceBytePassthrough  true: never modify the request body
-  telemetry            sink_200 (default: answer 200 {} locally) | forward
+  telemetry            normalize (default: structured client-feature normalization) | forward | sink_200
+  telemetryNormalization  per-account normalized os/arch/platform/runtime/cliVersion/terminal and removeLocalPaths policy
 `;
 
 function readStdin(): string {
@@ -87,7 +88,7 @@ function jsonOption(file: string | undefined, inline: string | undefined, name: 
   return undefined;
 }
 
-/** Example profiles for `profile-template`. `normalize` only changes explicitly configured fields. */
+/** Example profiles for `profile-template`. */
 export const PROFILE_PRESETS: Record<'passthrough' | 'normalize', EgressProfile> = {
   passthrough: { ...structuredClone(DEFAULT_EGRESS_PROFILE), id: 'passthrough' },
   normalize: {
@@ -96,7 +97,8 @@ export const PROFILE_PRESETS: Record<'passthrough' | 'normalize', EgressProfile>
     mode: 'normalize',
     headers: { sdkIdentity: 'gateway', requestClass: 'preserve', correlation: 'pseudonymize' },
     body: { metadataIdentity: 'preserve', billingHeader: 'preserve', malformedUserId: 'preserve' },
-    telemetry: 'sink_200',
+    telemetry: 'normalize',
+    telemetryNormalization: { ...DEFAULT_EGRESS_PROFILE.telemetryNormalization },
   },
 };
 
