@@ -249,6 +249,7 @@ export function parseClientConfig(v: unknown): ClientConfig {
   const hosts = v['managed_hosts'];
   need(Array.isArray(hosts) && hosts.length <= 64 && hosts.every((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}$/.test(h)), 'managed_hosts');
   need(Array.isArray(v['compatible_claude_code_versions']), 'compatible_claude_code_versions');
+  if (v['compatible_agy_versions'] !== undefined) need(Array.isArray(v['compatible_agy_versions']) && v['compatible_agy_versions'].every((x: unknown) => typeof x === 'string' && /^\d+\.\d+\.\d+$/.test(x)), 'compatible_agy_versions');
   need(isRecord(v['capabilities']), 'capabilities');
   return v as unknown as ClientConfig;
 }
@@ -257,6 +258,7 @@ export function parseAccountContext(v: unknown): AccountContext {
   need(isRecord(v), 'account_context');
   need(typeof v['context_version'] === 'number', 'account_context.context_version');
   need(v['auth_type'] === 'oauth' || v['auth_type'] === 'api_key', 'account_context.auth_type');
+  need(v['provider'] === undefined || v['provider'] === 'anthropic' || v['provider'] === 'antigravity', 'account_context.provider');
   for (const k of ['account_uuid', 'email_address', 'display_name', 'organization_uuid', 'organization_name', 'organization_type', 'rate_limit_tier', 'subscription_type']) {
     const x = v[k];
     need(x === null || x === undefined || (typeof x === 'string' && x.length <= 512), `account_context.${k}`);
@@ -393,8 +395,8 @@ export class ControlSession {
     return r.body as unknown as UsageSummaryResponse;
   }
 
-  async createRun(): Promise<RunSessionResponse> {
-    const r = await this.call('POST', '/api/client/run-sessions', {});
+  async createRun(client?: 'claude' | 'agy'): Promise<RunSessionResponse> {
+    const r = await this.call('POST', '/api/client/run-sessions', client ? { client } : {});
     if (r.status !== 201) throw toCliError(r, 'POST /api/client/run-sessions');
     return parseRunSession(r.body);
   }

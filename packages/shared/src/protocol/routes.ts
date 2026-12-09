@@ -128,5 +128,5 @@ export function routePathMatches(p: string | RegExp, path: string): boolean {
  * the proxy never attaches a run bearer to it.
  */
 export function isOAuthTokenRoute(host: string, method: string | undefined, path: string): boolean {
-  return host === MANAGED_HOSTS.platform && method === 'POST' && path === OAUTH_TOKEN_PATH;
+  return method === 'POST' && ((host === MANAGED_HOSTS.platform && path === OAUTH_TOKEN_PATH) || (host === 'oauth2.googleapis.com' && path === '/token'));
 }

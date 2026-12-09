@@ -511,7 +511,7 @@ describe('managed routes, capabilities and normalization through the gateway', (
     assert.deepEqual(hz.body, { status: 'ok' });
     const rz = await h.api(null, 'GET', '/readyz');
     assert.equal(rz.body.status, 'ready');
-    assert.equal(rz.body.schema_version, 1);
+    assert.equal(rz.body.schema_version, 2);
     assert.ok(!JSON.stringify(rz.body).includes('pool'), 'no account details');
   });
 });

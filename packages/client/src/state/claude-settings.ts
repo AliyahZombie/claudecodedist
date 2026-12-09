@@ -38,14 +38,14 @@ export function loadClaudeSettings(paths: Paths): Settings {
 }
 
 /** Apply only this run's changes to the latest file; concurrent runs retain independent edits. */
-function mergeChanges(base: Settings, final: Settings, latest: Settings): Settings {
+export function mergePreferenceChanges(base: Settings, final: Settings, latest: Settings): Settings {
   const result = { ...latest };
   for (const key of new Set([...Object.keys(base), ...Object.keys(final)])) {
     const before = base[key];
     const after = final[key];
     if (isDeepStrictEqual(before, after)) continue;
     if (after === undefined) delete result[key];
-    else if (isRecord(after)) result[key] = mergeChanges(isRecord(before) ? before : {}, after, isRecord(latest[key]) ? latest[key] : {});
+    else if (isRecord(after)) result[key] = mergePreferenceChanges(isRecord(before) ? before : {}, after, isRecord(latest[key]) ? latest[key] : {});
     else if (strings(after) && (before === undefined || strings(before))) {
       const old = strings(before) ? before : [];
       const removed = old.filter((v) => !after.includes(v));
@@ -64,6 +64,6 @@ export async function saveClaudeSettings(paths: Paths, runSettingsPath: string, 
   if (isDeepStrictEqual(initial, final)) return;
   await withLock(paths.locksDir, 'claude-settings', () => {
     const latest = loadClaudeSettings(paths);
-    writeJsonAtomic(paths.claudeSettings, sanitizeClaudeSettings(mergeChanges(initial, final, latest)));
+    writeJsonAtomic(paths.claudeSettings, sanitizeClaudeSettings(mergePreferenceChanges(initial, final, latest)));
   });
 }

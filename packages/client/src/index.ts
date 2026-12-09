@@ -18,3 +18,6 @@ export * from './proxy/run-bearer.js';
 export * from './claude/adapter-2.1.337.js';
 export * from './claude/environment.js';
 export * from './claude/launch.js';
+export * from './agy/adapter-1.5.27.js';
+export * from './agy/environment.js';
+export * from './state/agy-settings.js';

@@ -93,13 +93,18 @@ export function registerAuthRoutes(router: Router, s: Services): void {
     const now = s.clock.now();
     const auth = requireAuth(req, s.tokens, now);
     requireControl(auth);
+    let client: 'claude' | 'agy' | undefined;
     if ((req.headers['content-length'] ?? '0') !== '0' || req.headers['transfer-encoding']) {
       const b = await readJson(req, MAX_JSON);
       if (!isRecord(b)) throw new CcdError('validation_failed', 'body must be an object');
+      if (b['client'] !== undefined) {
+        if (b['client'] !== 'claude' && b['client'] !== 'agy') throw new CcdError('validation_failed', 'client must be claude or agy');
+        client = b['client'];
+      }
     } else req.resume();
     const { session, pair } = immediate(s.db, () => {
       const parent = getSession(s.db, auth.session.id) as SessionRow;
-      const session = s.sessions.createRunSession(parent, now);
+      const session = s.sessions.createRunSession(parent, now, client === 'agy' ? 'antigravity' : client === 'claude' ? 'anthropic' : undefined);
       return { session, pair: s.tokens.issuePair(session, now) };
     });
     const { refreshId: _r, ...wire } = pair;

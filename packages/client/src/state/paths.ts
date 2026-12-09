@@ -117,6 +117,7 @@ export class Paths {
   get claudeSettings(): string {
     return join(this.home, 'claude-settings.json');
   }
+  get agySettings(): string { return join(this.home, 'agy-settings.json'); }
   get serverCa(): string {
     return join(this.home, 'server-ca.pem');
   }
@@ -148,6 +149,7 @@ export class Paths {
   runClaudeDir(runId: string): string {
     return join(this.runDir(runId), 'claude');
   }
+  runAgyHome(runId: string): string { return join(this.runDir(runId), 'agy-home'); }
   runCertWork(runId: string): string {
     return join(this.runDir(runId), 'cert-work');
   }

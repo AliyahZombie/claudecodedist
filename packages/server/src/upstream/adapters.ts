@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { CcdError } from '@ccdist/shared';
 import type { ServerConfig } from '../config.js';
-import type { AuthType, UpstreamAuthPolicy } from '@ccdist/shared';
+import { isAgyCredentialHost, type AuthType, type UpstreamAuthPolicy, type UpstreamProvider } from '@ccdist/shared';
 
 export interface UpstreamOrigin {
   protocol: 'https:' | 'http:';
@@ -56,11 +56,13 @@ export function upstreamAuthHeaders(
   policy: UpstreamAuthPolicy = 'account',
   clientAuthenticated = true,
   path = '/v1/messages',
+  provider: UpstreamProvider = 'anthropic',
 ): [string, string][] {
   if (!needsUpstreamCredential(policy, clientAuthenticated)) return [];
   const isApi = host === 'api.anthropic.com';
   const isMcp = host === 'mcp-proxy.anthropic.com';
   if (!config.managedHosts.includes(host)) return [];
+  if (provider === 'antigravity') return authType === 'oauth' && isAgyCredentialHost(host) && cred.accessToken ? [['authorization', `Bearer ${cred.accessToken}`]] : [];
   if (authType === 'api_key') {
     const inference = path === '/v1/messages' || path === '/v1/messages/count_tokens' || path === '/v1/models' || /^\/v1\/models\/[A-Za-z0-9._-]{1,128}$/.test(path);
     return policy === 'account' && isApi && inference && cred.apiKey ? [['x-api-key', cred.apiKey]] : [];

@@ -2,6 +2,8 @@
 
 版本：1.0；设计日期：2026-12-07。实施输入：[第一阶段实测调研](./protocol-research.md)，已完整阅读。本设计针对 Linux、Claude Code 2.1.337 原生可执行文件；其他版本/平台通过兼容性验收后再纳入支持范围。
 
+2026-12-09 扩展：已增加原版 Antigravity CLI 1.5.27 的 Google consumer OAuth 适配，入口为 `ccdist run-agy`。账号增加 `provider`（迁移 002，历史账号默认为 Anthropic），run 按客户端选择相应提供方；Google 原生路由、文件登录隔离、双层 OAuth 刷新和用量换算见 [Antigravity 接入与实测](./antigravity.md)。两种客户端复用代理、配额、账本、背压和撤销机制。
+
 ## 1. 目标、证据与边界
 
 产品由 `ccdist` 启动器、本地回环 CONNECT 代理、自建 HTTPS 网关、SQLite 用量库构成。原版 `claude` 不作修改；用户真实 `~/.claude/`、`~/.claude.json` 不作为凭据来源，也绝不写入、覆盖或复制到隔离环境。每个客户只持有自己的可撤销网关凭据；上游密钥和 OAuth refresh token 始终留在服务端。

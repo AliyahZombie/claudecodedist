@@ -1,6 +1,7 @@
 /** Upstream account capabilities and the versioned egress (normalization) profile. */
 import { CcdError } from '../errors.js';
 import { isRecord, type JsonRecord } from '../validation.js';
+import type { UpstreamProvider } from '../contracts.js';
 
 export interface Capabilities {
   messages: boolean;
@@ -65,8 +66,13 @@ export const API_KEY_FORBIDDEN_CAPABILITIES: readonly (keyof Capabilities)[] = [
   'nativeStoredLogin',
 ];
 
-export function parseCapabilities(v: unknown, authType: 'oauth' | 'api_key'): Capabilities {
-  const base = authType === 'oauth' ? DEFAULT_OAUTH_CAPABILITIES : DEFAULT_API_KEY_CAPABILITIES;
+export const DEFAULT_AGY_CAPABILITIES: Capabilities = {
+  ...DEFAULT_API_KEY_CAPABILITIES, nativeProfile: true,
+};
+
+export function parseCapabilities(v: unknown, authType: 'oauth' | 'api_key', provider: UpstreamProvider = 'anthropic'): Capabilities {
+  if (provider === 'antigravity' && authType !== 'oauth') throw new CcdError('validation_failed', 'Antigravity requires a Google OAuth account');
+  const base = provider === 'antigravity' ? DEFAULT_AGY_CAPABILITIES : authType === 'oauth' ? DEFAULT_OAUTH_CAPABILITIES : DEFAULT_API_KEY_CAPABILITIES;
   if (v === undefined || v === null) return { ...base };
   if (!isRecord(v)) throw new CcdError('validation_failed', 'capabilities must be an object');
   const out: Capabilities = { ...base };
@@ -74,6 +80,9 @@ export function parseCapabilities(v: unknown, authType: 'oauth' | 'api_key'): Ca
     if (!(CAPABILITY_KEYS as readonly string[]).includes(k)) throw new CcdError('validation_failed', `unknown capability ${k}`);
     if (typeof val !== 'boolean') throw new CcdError('validation_failed', `capability ${k} must be boolean`);
     out[k as keyof Capabilities] = val;
+  }
+  if (provider === 'antigravity' && CAPABILITY_KEYS.some((k) => k !== 'messages' && k !== 'nativeProfile' && out[k])) {
+    throw new CcdError('validation_failed', 'Antigravity only supports messages and nativeProfile capabilities');
   }
   if (authType === 'api_key') {
     for (const k of API_KEY_FORBIDDEN_CAPABILITIES) {

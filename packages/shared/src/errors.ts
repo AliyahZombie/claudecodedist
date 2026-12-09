@@ -96,3 +96,8 @@ export function anthropicErrorType(status: number): string {
 export function makeAnthropicErrorEnvelope(status: number, message: string, requestId: string | null): AnthropicErrorEnvelope {
   return { type: 'error', error: { type: anthropicErrorType(status), message }, request_id: requestId };
 }
+
+export function makeGoogleErrorEnvelope(status: number, message: string): unknown {
+  const code = status === 401 ? 'UNAUTHENTICATED' : status === 403 ? 'PERMISSION_DENIED' : status === 404 ? 'NOT_FOUND' : status === 429 ? 'RESOURCE_EXHAUSTED' : status >= 500 ? 'UNAVAILABLE' : 'INVALID_ARGUMENT';
+  return { error: { code: status, message, status: code } };
+}

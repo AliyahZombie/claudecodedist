@@ -13,6 +13,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import {
   AUTH_SOURCES,
+  AGY_MANAGED_HOSTS,
+  AntigravityUsageAccumulator,
   CcdError,
   FORWARD_HEADERS,
   isValidTargetHost,
@@ -40,6 +42,7 @@ import { handleOAuthToken } from './oauth-token.js';
 import { mappedIdentity } from './profiles.js';
 import { matchRoute, type RouteMatch } from './routes.js';
 import { MAX_TELEMETRY_BYTES, normalizeTelemetryBody } from './telemetry.js';
+import { constrainAntigravityModels, inspectAntigravityBody } from './antigravity.js';
 
 function singleHeader(req: IncomingMessage, name: string): string | undefined {
   const v = req.headers[name];
@@ -77,7 +80,7 @@ export async function handleForward(s: Services, req: IncomingMessage, res: Serv
     }
     if (!res.headersSent) {
       req.resume();
-      sendError(res, e, requestId, 'anthropic');
+      sendError(res, e, requestId, AGY_MANAGED_HOSTS.includes(String(req.headers[FORWARD_HEADERS.targetHost] ?? '').toLowerCase()) ? 'google' : 'anthropic');
     } else res.destroy();
   }
 }
@@ -94,7 +97,7 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
   if (route === null) throw new CcdError('unsupported_endpoint', `unsupported endpoint ${method} ${host}${t.value.path}`);
 
   if (route.kind === 'oauth_token') {
-    await handleOAuthToken(s, req, res);
+    await handleOAuthToken(s, req, res, route.provider ?? 'anthropic');
     return;
   }
 
@@ -114,6 +117,7 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
   const account = s.upstream.get(auth.session.upstream_account_id);
   if (!account || account.status === 'disabled') throw new CcdError('account_unavailable', 'pinned upstream account is unavailable');
   if (account.status === 'reauth_required') throw new CcdError('account_reauth_required', 'pinned upstream account requires re-authorization');
+  if (route.provider && account.provider !== route.provider) throw new CcdError('unsupported_capability', 'pinned account belongs to another upstream provider');
   const caps = s.upstream.capabilitiesOf(account);
   if (route.capability && !caps[route.capability]) {
     if (route.kind === 'mcp_catalog' && s.config.mcpCatalogWhenDisabled === 'empty') {
@@ -130,6 +134,12 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
   }
   const profile = s.upstream.profileOf(account);
 
+  if (route.kind === 'local') {
+    await readBody(req, MAX_TELEMETRY_BYTES);
+    sendJson(res, 200, {}, { [RESPONSE_HEADERS.requestId]: requestId });
+    return;
+  }
+
   if (route.kind === 'telemetry' && profile.telemetry === 'sink_200') {
     await readBody(req, MAX_TELEMETRY_BYTES);
     sendJson(res, 200, {}, { [RESPONSE_HEADERS.requestId]: requestId });
@@ -143,13 +153,14 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
   }
 
   const isMessages = route.kind === 'messages';
-  if (isMessages && !(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
+  const isAgy = route.kind === 'agy_inference';
+  if ((isMessages || isAgy) && !(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
     throw new CcdError('unsupported_media_type', 'messages requests must be application/json');
   }
   const isEvalPost = route.kind === 'auxiliary' && method === 'POST' && /^\/api\/eval\/sdk-[A-Za-z0-9_-]+$/.test(t.value.path);
   const normalizeTelemetry = route.kind === 'telemetry' && t.value.path === '/api/event_logging/v2/batch' && profile.telemetry === 'normalize';
   // count_tokens carries the whole conversation, like a messages request
-  const bodyLimit = isMessages || route.id === 'count_tokens' ? s.config.maxMessagesBodyBytes : normalizeTelemetry || isEvalPost ? MAX_TELEMETRY_BYTES : s.config.maxRequestBodyBytes;
+  const bodyLimit = isMessages || isAgy || route.id === 'count_tokens' || route.id === 'agy_countTokens' ? s.config.maxMessagesBodyBytes : normalizeTelemetry || isEvalPost ? MAX_TELEMETRY_BYTES : s.config.maxRequestBodyBytes;
   let body = await readBody(req, bodyLimit);
 
   // anonymous auxiliary/telemetry calls (`mirror` policy) never load or refresh the account credential
@@ -157,6 +168,8 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
   const attemptId = uuid();
   const mapSession = (orig: string) => mappedIdentity(s.db, auth.session.id, 'session_id', orig, now);
   let insp: MessagesInspection | null = null;
+  const agyInspection = isAgy ? inspectAntigravityBody(body, singleHeader(req, 'content-encoding'), bodyLimit) : null;
+  if (agyInspection?.maxTokens != null && agyInspection.maxTokens > s.config.maxOutputTokens) throw new CcdError('validation_failed', 'maxOutputTokens exceeds the gateway limit');
   let modified = false;
   if (isMessages) {
     insp = inspectMessagesBody(body);
@@ -189,7 +202,7 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
 
   const origin = resolveOrigin(s.config, route.host);
   const canMapHeaderSession = isMessages ? bodyRewriteAllowed(profile) : profile.mode === 'normalize' || normalizeTelemetry;
-  const authHeaders = upstreamAuthHeaders(account.auth_type, route.host, cred, s.config, route.upstreamAuth, clientAuthenticated, t.value.path);
+  const authHeaders = upstreamAuthHeaders(account.auth_type, route.host, cred, s.config, route.upstreamAuth, clientAuthenticated, t.value.path, account.provider);
   // api.anthropic.com only accepts an OAuth bearer together with the OAuth beta token
   const oauthBearer = route.host === MANAGED_HOSTS.api && authHeaders.some(([k]) => k === 'authorization');
   const hp = buildUpstreamHeaders({
@@ -216,15 +229,15 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
       accountId: account.id,
       accountMaxConcurrency: account.max_concurrency,
       clientRequestIdHash: hp.clientRequestId ? sha256Hex(hp.clientRequestId) : null,
-      requestedModel: insp?.model ?? null,
+      requestedModel: agyInspection?.model ?? insp?.model ?? null,
       targetHost: route.host,
       endpoint: `${method} ${t.value.path}`,
       profileVersion: profile.version,
-      reservedTokens: s.config.quotaInputBudgetTokens + (insp?.maxTokens ?? s.config.defaultOutputBudgetTokens),
+      reservedTokens: s.config.quotaInputBudgetTokens + (agyInspection?.maxTokens ?? insp?.maxTokens ?? s.config.defaultOutputBudgetTokens),
       leaseTtlMs: s.config.leaseTtlMs,
       now,
     });
-    recorder = new AttemptRecorder(s.db, s.usage, attemptId, new UsageAccumulator(), s.clock, s.config.checkpointIntervalMs, s.config.leaseTtlMs);
+    recorder = new AttemptRecorder(s.db, s.usage, attemptId, isAgy ? new AntigravityUsageAccumulator() : new UsageAccumulator(), s.clock, s.config.checkpointIntervalMs, s.config.leaseTtlMs);
     s.liveAttempts.add(attemptId);
   }
 
@@ -349,7 +362,7 @@ function pump(s: Services, p: PumpInput): Promise<void> {
       upRes?.destroy();
       if (!res.headersSent) {
         const code = status === 504 ? 'upstream_timeout' : status === 503 ? 'temporarily_unavailable' : 'upstream_error';
-        sendError(res, new CcdError(code, cause === 'interrupted' ? 'request cancelled by the gateway' : 'upstream request failed'), p.requestId, 'anthropic');
+        sendError(res, new CcdError(code, cause === 'interrupted' ? 'request cancelled by the gateway' : 'upstream request failed'), p.requestId, p.account.provider === 'antigravity' ? 'google' : 'anthropic');
       } else res.destroy();
     };
 
@@ -397,6 +410,34 @@ function pump(s: Services, p: PumpInput): Promise<void> {
       connected = true;
       const status = r.statusCode ?? 502;
       isSse = String(r.headers['content-type'] ?? '').toLowerCase().startsWith('text/event-stream');
+      if (p.route.id === 'agy_fetchAvailableModels' && status >= 200 && status < 300) {
+        // This bounded auxiliary JSON response advertises gateway limits. Inference
+        // responses below continue to stream unchanged, without whole-body buffering.
+        const chunks: Buffer[] = []; let size = 0;
+        resetIdle();
+        r.on('data', (chunk: Buffer) => {
+          if (done) return;
+          size += chunk.length;
+          if (size > cfg.maxJsonCaptureBytes) { fail('upstream_error', 'model_catalog_too_large', 502); return; }
+          chunks.push(chunk); resetIdle();
+        });
+        r.on('end', () => {
+          if (done) return;
+          upstreamEnded = true;
+          if (idleTimer) clearTimeout(idleTimer);
+          try {
+            const body = constrainAntigravityModels(Buffer.concat(chunks), typeof r.headers['content-encoding'] === 'string' ? r.headers['content-encoding'] : undefined, cfg.maxOutputTokens, cfg.maxJsonCaptureBytes);
+            const raw = filterResponseHeaders(r.rawHeaders, false); const headers: string[] = [];
+            const stale = new Set(['content-length', 'content-encoding', 'etag', 'last-modified', 'content-md5', 'digest', 'content-digest', 'signature', 'signature-input', 'cache-control']);
+            for (let i = 0; i + 1 < raw.length; i += 2) if (!stale.has(raw[i]!.toLowerCase())) headers.push(raw[i]!, raw[i+1]!);
+            headers.push('content-length', String(body.length), 'cache-control', 'no-store', RESPONSE_HEADERS.requestId, p.requestId);
+            res.writeHead(status, headers); res.end(body);
+          } catch { fail('upstream_error', 'invalid_model_catalog', 502); }
+        });
+        r.on('error', () => {});
+        r.on('close', () => { if (!upstreamEnded && !done) fail('upstream_error', 'upstream_stream_aborted', 502); });
+        return;
+      }
       if (recorder) {
         const enc = r.headers['content-encoding'];
         tap = new ResponseTap({

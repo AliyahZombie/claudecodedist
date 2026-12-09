@@ -52,26 +52,29 @@ export function selfPaths(): Set<string> {
   return out;
 }
 
-export function resolveClaudeExecutable(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveNativeExecutable(name: 'claude' | 'agy', env: NodeJS.ProcessEnv = process.env): string {
   const self = selfPaths();
-  const explicit = env['CCDIST_CLAUDE_PATH'];
+  const key = name === 'agy' ? 'CCDIST_AGY_PATH' : 'CCDIST_CLAUDE_PATH';
+  const explicit = env[key];
   if (explicit) {
-    if (!isAbsolute(explicit)) throw networkError('CCDIST_CLAUDE_PATH must be an absolute path');
-    if (!isExecutableFile(explicit)) throw networkError(`CCDIST_CLAUDE_PATH is not an executable file: ${explicit}`);
+    if (!isAbsolute(explicit)) throw networkError(`${key} must be an absolute path`);
+    if (!isExecutableFile(explicit)) throw networkError(`${key} is not an executable file: ${explicit}`);
     const r = safeRealpath(explicit);
-    if (r && self.has(r)) throw networkError('CCDIST_CLAUDE_PATH points at ccdist itself');
+    if (r && self.has(r)) throw networkError(`${key} points at ccdist itself`);
     return explicit;
   }
   for (const dir of (env['PATH'] ?? '').split(delimiter)) {
     if (!dir || !isAbsolute(dir)) continue; // relative PATH entries are ignored
-    const cand = join(dir, 'claude');
+    const cand = join(dir, name);
     if (!isExecutableFile(cand)) continue;
     const r = safeRealpath(cand);
     if (!r || self.has(r)) continue;
     return cand;
   }
-  throw networkError('could not find the `claude` executable on PATH (set CCDIST_CLAUDE_PATH)');
+  throw networkError(`could not find the \`${name}\` executable on PATH (set ${key})`);
 }
+
+export const resolveClaudeExecutable = (env: NodeJS.ProcessEnv = process.env): string => resolveNativeExecutable('claude', env);
 
 /** `claude --version` with the given (isolated) environment. */
 export function claudeVersion(path: string, env: NodeJS.ProcessEnv, timeoutMs = 30_000): Promise<string> {
@@ -91,6 +94,7 @@ export interface ChildExit {
 }
 
 export interface LaunchOptions {
+  name?: 'claude' | 'agy';
   path: string;
   args: string[];
   env: NodeJS.ProcessEnv;
@@ -110,7 +114,8 @@ export interface Launched {
   dispose(): void;
 }
 
-export function launchClaude(opts: LaunchOptions): Launched {
+export function launchNative(opts: LaunchOptions): Launched {
+  const name = opts.name ?? 'claude';
   const interactive = opts.interactive ?? Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
   const grace = opts.killGraceMs ?? 10_000;
   let forwarded = false;
@@ -121,7 +126,7 @@ export function launchClaude(opts: LaunchOptions): Launched {
   const notify = (sig: NodeJS.Signals) => {
     if (!alive()) return;
     if (forwarded) {
-      log.warn('second termination signal: killing claude');
+      log.warn(`second termination signal: killing ${name}`);
       child.kill('SIGKILL');
       return;
     }
@@ -129,7 +134,7 @@ export function launchClaude(opts: LaunchOptions): Launched {
     child.kill(sig);
     killTimer = setTimeout(() => {
       if (alive()) {
-        log.warn('claude did not exit after the termination signal; killing it');
+        log.warn(`${name} did not exit after the termination signal; killing it`);
         child.kill('SIGKILL');
       }
     }, grace);
@@ -150,7 +155,7 @@ export function launchClaude(opts: LaunchOptions): Launched {
     child.once('spawn', () => opts.onSpawn?.(child));
     child.once('error', (e) => {
       dispose();
-      reject(networkError(`failed to start claude: ${(e as NodeJS.ErrnoException).code ?? e.message}`));
+      reject(networkError(`failed to start ${name}: ${(e as NodeJS.ErrnoException).code ?? e.message}`));
     });
     child.once('exit', (code, signal) => {
       if (killTimer) clearTimeout(killTimer);
@@ -160,6 +165,8 @@ export function launchClaude(opts: LaunchOptions): Launched {
   });
   return { child, exit, dispose };
 }
+
+export const launchClaude = launchNative;
 
 /** Re-raise the child's terminating signal on ourselves (after cleanup). */
 export function reraise(signal: NodeJS.Signals): void {

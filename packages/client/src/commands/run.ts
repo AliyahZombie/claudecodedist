@@ -1,9 +1,9 @@
 /**
- * ccdist run [--] [<claude args...>]
+ * ccdist run / run-agy [--] [<native args...>]
  *
- * check claude/openssl/login → reclaim dead runs → create a run sub-session
+ * check native CLI/openssl/login → reclaim dead runs → create a run sub-session
  * (refreshing the control token when needed) → ensure CA → write the isolated
- * 2.1.337 login → start the loopback proxy → spawn the real claude with stdio
+ * versioned login → start the loopback proxy → spawn the real CLI with stdio
  * inherited → on exit: stop the proxy, revoke the run session, delete the run
  * directory, propagate the exit code / re-raise the signal.
  */
@@ -15,7 +15,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { ADAPTER_VERSION, outsideConfigDirCredentialSources, SUPPORTED_CLAUDE_VERSIONS, writeIsolatedLogin } from '../claude/adapter-2.1.337.js';
 import { buildChildEnv } from '../claude/environment.js';
-import { claudeVersion, launchClaude, resolveClaudeExecutable, SIGNAL_EXIT_BASE, type ChildExit } from '../claude/launch.js';
+import { claudeVersion, launchNative, resolveClaudeExecutable, SIGNAL_EXIT_BASE, type ChildExit } from '../claude/launch.js';
 import { ensureCa, LeafIssuer, opensslVersion } from '../proxy/certificates.js';
 import { newProxyToken, startLoopbackProxy, type LoopbackProxy } from '../proxy/listener.js';
 import { RunBearer } from '../proxy/run-bearer.js';
@@ -26,16 +26,21 @@ import { activeRuns, createRunDirs, newOwner, reclaimDeadRuns, setChild, writeOw
 import { loadOrCreateInstallation } from '../state/store.js';
 import { constants } from 'node:os';
 import { loadClaudeSettings, saveClaudeSettings } from '../state/claude-settings.js';
+import { SUPPORTED_AGY_VERSIONS } from '@ccdist/shared';
+import { agyVersion, resolveAgyExecutable, writeIsolatedAgyLogin } from '../agy/adapter-1.5.27.js';
+import { buildAgyChildEnv } from '../agy/environment.js';
+import { loadAgySettings, saveAgySettings } from '../state/agy-settings.js';
 
 export interface RunOptions {
+  client?: 'claude' | 'agy';
   env?: NodeJS.ProcessEnv;
   cwd?: string;
 }
 
 export interface RunResult {
-  /** claude's exit code, or 128+signo when it was killed by a signal */
+  /** native exit code, or 128+signo when it was killed by a signal */
   exitCode: number;
-  /** the signal that ended claude; the caller re-raises it after all cleanup */
+  /** the signal that ended the child; the caller re-raises it after all cleanup */
   signal: NodeJS.Signals | null;
 }
 
@@ -54,21 +59,23 @@ function tunnelOptionsFromEnv(env: NodeJS.ProcessEnv) {
   return { policy: policy as 'public' | 'deny', allowedPorts: [443, ...ports], allowHosts: parseList(env['CCDIST_TUNNEL_ALLOW']) };
 }
 
-/** Probe `claude --version` with a throw-away isolated config dir. */
-async function probeVersion(paths: Paths, claudePath: string, env: NodeJS.ProcessEnv): Promise<string> {
+/** Probe the selected native executable with throw-away, isolated state. */
+async function probeVersion(paths: Paths, nativePath: string, env: NodeJS.ProcessEnv, agy = false): Promise<string> {
   const probe = join(paths.runsDir, `.probe-${randomBytes(6).toString('hex')}`);
   ensurePrivateDir(probe);
   try {
-    const penv = buildChildEnv(env, { proxyUrl: 'http://127.0.0.1:9', caCertPath: '/nonexistent', bundlePath: '/nonexistent', configDir: probe });
-    return await claudeVersion(claudePath, penv);
+    const penv = (agy ? buildAgyChildEnv : buildChildEnv)(env, { proxyUrl: 'http://127.0.0.1:9', caCertPath: '/nonexistent', bundlePath: '/nonexistent', configDir: probe });
+    return await (agy ? agyVersion : claudeVersion)(nativePath, penv);
   } finally {
     removeTree(probe);
   }
 }
 
 export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptions = {}): Promise<RunResult> {
+  const isAgy = opts.client === 'agy';
+  const name = isAgy ? 'agy' : 'claude';
   const env = opts.env ?? process.env;
-  const claudeArgs = rawArgs[0] === '--' ? rawArgs.slice(1) : rawArgs;
+  const nativeArgs = rawArgs[0] === '--' ? rawArgs.slice(1) : rawArgs;
   const tunnel = tunnelOptionsFromEnv(env);
 
   paths.ensureBase();
@@ -76,20 +83,21 @@ export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptio
   let proxy: LoopbackProxy | null = null;
   let runDir: string | null = null;
   let runSessionId: string | null = null;
-  let settings: { path: string; initial: Record<string, unknown> } | null = null;
+  let settings: { path: string; initial: Record<string, unknown>; save: typeof saveClaudeSettings } | null = null;
   try {
-    const claudePath = resolveClaudeExecutable(env);
+    const nativePath = (isAgy ? resolveAgyExecutable : resolveClaudeExecutable)(env);
     try {
       await opensslVersion();
     } catch (e) {
       throw storageError('the system `openssl` command is required to issue local certificates', e);
     }
-    const version = await probeVersion(paths, claudePath, env);
-    const compat = session.config.client_config.compatible_claude_code_versions;
-    if (!SUPPORTED_CLAUDE_VERSIONS.includes(version)) throw networkError(`claude ${version} is not supported by this ccdist build (adapter ${ADAPTER_VERSION})`);
-    if (compat.length > 0 && !compat.includes(version)) throw networkError(`claude ${version} is not in the server's compatible versions (${compat.join(', ')})`);
+    const version = await probeVersion(paths, nativePath, env, isAgy);
+    const compat = isAgy ? session.config.client_config.compatible_agy_versions : session.config.client_config.compatible_claude_code_versions;
+    if (isAgy && !compat) throw networkError('this gateway does not advertise Antigravity support');
+    if (!(isAgy ? SUPPORTED_AGY_VERSIONS : SUPPORTED_CLAUDE_VERSIONS).includes(version)) throw networkError(`${name} ${version} is not supported by this ccdist build (adapter ${isAgy ? '1.5.27' : ADAPTER_VERSION})`);
+    if (compat && compat.length > 0 && !compat.includes(version)) throw networkError(`${name} ${version} is not in the server's compatible versions (${compat.join(', ')})`);
 
-    for (const p of outsideConfigDirCredentialSources(env, homedir())) {
+    for (const p of isAgy ? [] : outsideConfigDirCredentialSources(env, homedir())) {
       if (existsSync(p)) log.warn(`${p} exists; claude ${version} reads it outside the isolated config dir and it may override the ccdist login`);
     }
 
@@ -97,16 +105,17 @@ export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptio
     const inst = loadOrCreateInstallation(paths);
     const ca = await ensureCa(paths, { env, hasActiveRuns: () => activeRuns(paths).length > 0 });
 
-    const run = await session.createRun();
+    const run = await session.createRun(isAgy ? 'agy' : 'claude');
     runSessionId = run.session_id;
+    if ((run.account_context.provider ?? 'anthropic') !== (isAgy ? 'antigravity' : 'anthropic')) throw networkError(`the gateway did not select a ${isAgy ? 'Google Antigravity' : 'Claude'} account`);
     if (!run.account_context.capabilities.nativeProfile) log.warn('the pinned upstream account has no native profile capability; some CLI account features will be unavailable');
     createRunDirs(paths, run.run_id);
     runDir = paths.runDir(run.run_id);
     let owner = newOwner(run.run_id, run.session_id);
     writeOwner(paths, owner);
-    const initial = loadClaudeSettings(paths);
-    const files = writeIsolatedLogin(paths.runClaudeDir(run.run_id), run, inst.machine_id, Date.now(), initial);
-    settings = { path: files.settingsPath, initial };
+    const initial = (isAgy ? loadAgySettings : loadClaudeSettings)(paths);
+    const files = isAgy ? writeIsolatedAgyLogin(paths.runAgyHome(run.run_id), run, Date.now(), initial) : writeIsolatedLogin(paths.runClaudeDir(run.run_id), run, inst.machine_id, Date.now(), initial);
+    settings = { path: files.settingsPath, initial, save: isAgy ? saveAgySettings : saveClaudeSettings };
 
     const token = newProxyToken();
     registerSecret(token);
@@ -120,12 +129,13 @@ export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptio
     });
     owner = { ...owner, proxy_port: proxy.port };
     writeOwner(paths, owner);
-    log.debug(`run ${run.run_id}: proxy on 127.0.0.1:${proxy.port}, claude ${version} at ${claudePath}`);
+    log.debug(`run ${run.run_id}: proxy on 127.0.0.1:${proxy.port}, ${name} ${version} at ${nativePath}`);
 
-    const childEnv = buildChildEnv(env, { proxyUrl: proxy.url, caCertPath: ca.certPath, bundlePath: ca.bundlePath, configDir: files.configDir });
-    const launched = launchClaude({
-      path: claudePath,
-      args: claudeArgs,
+    const childEnv = (isAgy ? buildAgyChildEnv : buildChildEnv)(env, { proxyUrl: proxy.url, caCertPath: ca.certPath, bundlePath: ca.bundlePath, configDir: files.configDir });
+    const launched = launchNative({
+      name,
+      path: nativePath,
+      args: nativeArgs,
       env: childEnv,
       cwd: opts.cwd ?? process.cwd(),
       onSpawn: (child) => {
@@ -151,9 +161,9 @@ export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptio
       const current = settings;
       settings = null;
       try {
-        await saveClaudeSettings(paths, current.path, current.initial);
+        await current.save(paths, current.path, current.initial);
       } catch (e) {
-        log.warn(`could not persist Claude settings: ${(e as Error).message}`);
+        log.warn(`could not persist ${name} settings: ${(e as Error).message}`);
       }
     }
     if (proxy) {

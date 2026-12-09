@@ -10,10 +10,11 @@ export function buildClientConfig(config: ServerConfig, ctx: AccountContext, exp
     protocol_version: PROTOCOL_VERSION,
     config_version: CLIENT_CONFIG_VERSION,
     server_url: config.publicUrl,
-    managed_hosts: allManagedHosts(config),
-    routes: clientRoutes(config),
+    managed_hosts: allManagedHosts(config, ctx.provider ?? 'anthropic'),
+    routes: clientRoutes(config, ctx.provider ?? 'anthropic'),
     limits: { max_request_body_bytes: config.maxRequestBodyBytes, max_messages_body_bytes: config.maxMessagesBodyBytes },
     compatible_claude_code_versions: [...config.compatibleClaudeCodeVersions],
+    compatible_agy_versions: [...config.compatibleAgyVersions],
     capabilities: ctx.capabilities,
     expires_at: toIso(expiresAt),
   };

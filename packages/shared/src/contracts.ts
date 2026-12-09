@@ -25,6 +25,7 @@ export type Scope = (typeof CONTROL_SCOPES)[number] | (typeof RUN_SCOPES)[number
 export type Role = 'admin' | 'member';
 export type UserStatus = 'active' | 'disabled';
 export type AuthType = 'oauth' | 'api_key';
+export type UpstreamProvider = 'anthropic' | 'antigravity';
 export type AccountStatus = 'active' | 'disabled' | 'reauth_required';
 export type BindingMode = 'exclusive' | 'pool';
 export type SessionKind = 'control' | 'run';
@@ -47,6 +48,8 @@ export interface UserView {
  * secrets. Fields absent from the verified profile stay null; nothing is invented.
  */
 export interface AccountContext {
+  /** Missing on older gateways means anthropic. */
+  provider?: UpstreamProvider;
   context_version: number;
   auth_type: AuthType;
   account_uuid: string | null;
@@ -68,6 +71,7 @@ export interface ClientConfig {
   routes: { host: string; method: string; path: string; capability: keyof Capabilities | null }[];
   limits: { max_request_body_bytes: number; max_messages_body_bytes: number };
   compatible_claude_code_versions: string[];
+  compatible_agy_versions?: string[];
   capabilities: Capabilities;
   expires_at: string;
 }
@@ -105,6 +109,7 @@ export interface RefreshRequest {
 }
 
 export interface RunSessionRequest {
+  client?: 'claude' | 'agy';
   /** optional client-side label, never trusted for identity */
   label?: string;
 }
@@ -290,6 +295,7 @@ export interface QuotaResponse {
 // ---------------------------------------------------------------------------
 
 export interface UpstreamAccountSummary {
+  provider: UpstreamProvider;
   id: string;
   name: string;
   auth_type: AuthType;

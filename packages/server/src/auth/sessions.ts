@@ -122,9 +122,9 @@ export class SessionService {
   }
 
   /** Must be called inside a transaction. The run's absolute lifetime never exceeds its parent's. */
-  createRunSession(parent: SessionRow, now: number): SessionRow {
+  createRunSession(parent: SessionRow, now: number, provider?: 'anthropic' | 'antigravity'): SessionRow {
     if (parent.kind !== 'control') throw new CcdError('forbidden', 'run sessions can only be created from a control session');
-    const accountId = selectAccountForUser(this.db, parent.user_id, now);
+    const accountId = selectAccountForUser(this.db, parent.user_id, now, provider);
     const account = this.upstream.get(accountId);
     if (!account) throw new CcdError('no_upstream_account', 'upstream account vanished');
     const caps = this.upstream.capabilitiesOf(account);

@@ -4,10 +4,11 @@
  * least active (in-flight attempts + live run sessions) → stable account id.
  * The result is pinned on the session and never switched mid-session.
  */
-import { CcdError } from '@ccdist/shared';
+import { CcdError, type UpstreamProvider } from '@ccdist/shared';
 import { allRows, type Db } from '../db/connection.js';
 
 interface Candidate {
+  provider: UpstreamProvider;
   id: string;
   binding_mode: 'exclusive' | 'pool';
   priority: number;
@@ -17,10 +18,10 @@ interface Candidate {
   live_runs: number;
 }
 
-export function selectAccountForUser(db: Db, userId: string, now: number): string {
+export function selectAccountForUser(db: Db, userId: string, now: number, provider?: UpstreamProvider): string {
   const rows = allRows<Candidate>(
     db,
-    `SELECT a.id, b.binding_mode, b.priority, a.capabilities_json, a.max_concurrency,
+    `SELECT a.id, a.provider, b.binding_mode, b.priority, a.capabilities_json, a.max_concurrency,
        (SELECT COUNT(*) FROM usage_records u WHERE u.upstream_account_id=a.id AND u.status='in_progress') AS in_flight,
        (SELECT COUNT(*) FROM client_sessions s WHERE s.upstream_account_id=a.id AND s.kind='run'
           AND s.revoked_at IS NULL AND s.expires_at > ?) AS live_runs
@@ -31,6 +32,7 @@ export function selectAccountForUser(db: Db, userId: string, now: number): strin
     now,
   );
   const usable = rows.filter((r) => {
+    if (provider && r.provider !== provider) return false;
     try {
       const caps = JSON.parse(r.capabilities_json) as { messages?: boolean };
       return caps.messages !== false && r.in_flight < r.max_concurrency;

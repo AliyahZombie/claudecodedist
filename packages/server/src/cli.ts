@@ -44,7 +44,7 @@ commands:
               [--bundle-out <path.zip>] [--server-url <https-url>] [--server-ca <cert.pem>]
   export-bundle --username <name> --out <path.zip> [--server-url <https-url>] [--server-ca <cert.pem>] [--ttl-seconds N]
   issue-bootstrap-token --username <name> [--ttl-seconds N]
-  add-upstream --name <name> --auth-type oauth|api_key
+  add-upstream --name <name> --auth-type oauth|api_key [--provider anthropic|antigravity]
               (--credential-file <path> | --credential-stdin)
               [--mode passthrough|normalize]
               [--profile-file <path> | --profile-json <json>]
@@ -157,6 +157,7 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
       'max-concurrent': { type: 'string' },
       name: { type: 'string' },
       'auth-type': { type: 'string' },
+      provider: { type: 'string' },
       'credential-file': { type: 'string' },
       'credential-stdin': { type: 'boolean' },
       mode: { type: 'string' },
@@ -261,6 +262,8 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
         if (config.masterKeys.size === 0) throw new Error('CCDIST_MASTER_KEY is required');
         const authType = values['auth-type'];
         if (authType !== 'oauth' && authType !== 'api_key') throw new Error('--auth-type must be oauth or api_key');
+        const provider = values.provider ?? 'anthropic';
+        if (provider !== 'anthropic' && provider !== 'antigravity') throw new Error('--provider must be anthropic or antigravity');
         if (!values.name) throw new Error('--name is required');
         const credRaw: unknown = values['credential-stdin'] ? JSON.parse(stdin()) : values['credential-file'] ? readJsonFile(values['credential-file']) : null;
         if (!isRecord(credRaw)) throw new Error('credential JSON object required (--credential-file or --credential-stdin)');
@@ -269,8 +272,9 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
         if (mode !== undefined && mode !== 'passthrough' && mode !== 'normalize') throw new Error('--mode must be passthrough or normalize');
         const row = repo.create({
           name: values.name,
+          provider,
           authType: authType as AuthType,
-          secret: parseSecretInput(authType, credRaw),
+          secret: parseSecretInput(authType, credRaw, provider),
           profile: validateProfile(jsonOption(values['profile-file'], values['profile-json'], 'profile'), authType),
           ...(mode ? { mode } : {}),
           capabilities: jsonOption(values['capabilities-file'], values['capabilities-json'], 'capabilities'),
@@ -304,7 +308,7 @@ export async function runCli(argv: string[], env: NodeJS.ProcessEnv = process.en
           {
             ...(status ? { status } : {}),
             ...(profile ? { profile } : {}),
-            ...(rawCaps !== undefined ? { capabilities: parseCapabilities(rawCaps, row.auth_type) } : {}),
+            ...(rawCaps !== undefined ? { capabilities: parseCapabilities(rawCaps, row.auth_type, row.provider) } : {}),
             ...(maxConcurrency !== undefined ? { maxConcurrency } : {}),
           },
           now,

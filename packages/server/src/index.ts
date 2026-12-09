@@ -13,6 +13,7 @@ export { CredentialProvider } from './upstream/oauth-refresh.js';
 export { selectAccountForUser } from './upstream/scheduler.js';
 export { buildUpstreamHeaders, filterResponseHeaders, checkRequestFraming, toPairs, GATEWAY_VERSION, gatewayOs, gatewayArch } from './gateway/headers.js';
 export { inspectMessagesBody, transformMessagesBody, findJsonPath, containsBillingHeader, BILLING_HEADER_MARKER } from './gateway/body.js';
+export { constrainAntigravityModels, inspectAntigravityBody } from './gateway/antigravity.js';
 export { normalizeTelemetryBody, MAX_TELEMETRY_BYTES, type TelemetryContext } from './gateway/telemetry.js';
 export { matchRoute, clientRoutes, STATIC_ROUTES, type RouteMatch } from './gateway/routes.js';
 export { upstreamAuthHeaders, needsUpstreamCredential } from './upstream/adapters.js';

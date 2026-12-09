@@ -1,0 +1,50 @@
+{
+  "validated_at": "2026-12-09T15:45:14.659Z",
+  "cli_version": "1.5.27",
+  "upstream": "real Google consumer OAuth",
+  "interaction": "native agy in a real PTY through an isolated client and temporary HTTPS CCDist gateway",
+  "selected_model": "gemini-4-hydrogen-low",
+  "reply": "CCDIST_AGY_REAL_INTERACTION_OK",
+  "native_exit_code": 0,
+  "available_model_count": 20,
+  "native_request_max_output_tokens": 128000,
+  "upstream_oauth_refresh_calls": 1,
+  "all_managed_routes_http_200": true,
+  "usage_records": [
+    {
+      "requested_model": "gemini-3.5-flash-lite",
+      "upstream_model": "gemini-3.5-flash-lite",
+      "status": "completed",
+      "usage_state": "final",
+      "http_status": 200,
+      "input_tokens": 165,
+      "output_tokens": 7,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "thinking_tokens": 0,
+      "total_tokens": 172,
+      "accounting_error": 0,
+      "protocol_complete": 1,
+      "delivery_complete": 1
+    },
+    {
+      "requested_model": "gemini-4-hydrogen-low",
+      "upstream_model": "gemini-4-hydrogen",
+      "status": "completed",
+      "usage_state": "final",
+      "http_status": 200,
+      "input_tokens": 10558,
+      "output_tokens": 13,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "thinking_tokens": 0,
+      "total_tokens": 10571,
+      "accounting_error": 0,
+      "protocol_complete": 1,
+      "delivery_complete": 1
+    }
+  ],
+  "successful_session_total_tokens": 10743,
+  "total_observed_tokens_including_diagnostic_attempts": 11084,
+  "credentials_recorded": false
+}

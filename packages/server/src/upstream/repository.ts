@@ -1,6 +1,7 @@
 /** Upstream account repository: encrypted credentials, CAS updates, summaries and account context. */
 import {
   CcdError,
+  AGY_OAUTH_CLIENT_ID,
   isRecord,
   parseCapabilities,
   parseEgressProfile,
@@ -12,12 +13,14 @@ import {
   type Capabilities,
   type EgressProfile,
   type UpstreamAccountSummary,
+  type UpstreamProvider,
 } from '@ccdist/shared';
 import { allRows, getRow, run, type Db } from '../db/connection.js';
 import { uuid } from '../util.js';
 import type { CredentialCipher } from './crypto.js';
 
 export interface AccountRow {
+  provider: UpstreamProvider;
   id: string;
   name: string;
   auth_type: AuthType;
@@ -48,6 +51,8 @@ export interface OAuthSecret {
   refresh_expires_at: number | null;
   scope: string | null;
   client_id: string | null;
+  /** Google desktop OAuth application config; encrypted alongside the account tokens. */
+  client_secret?: string | null;
   profile_cache: unknown;
   profile_fetched_at: number | null;
 }
@@ -60,7 +65,22 @@ export interface ApiKeySecret {
 export type UpstreamSecret = OAuthSecret | ApiKeySecret;
 
 /** Validate admin-supplied credential input (never logged). */
-export function parseSecretInput(authType: AuthType, v: unknown): UpstreamSecret {
+export function parseSecretInput(authType: AuthType, v: unknown, provider: UpstreamProvider = 'anthropic'): UpstreamSecret {
+  if (!isRecord(v)) throw new CcdError('validation_failed', 'credential must be an object');
+  if (provider === 'antigravity') {
+    if (authType !== 'oauth') throw new CcdError('validation_failed', 'Antigravity requires Google OAuth');
+    const appSecret = v['client_secret'];
+    if (typeof appSecret !== 'string' || !appSecret || appSecret.length > 8192 || /[\s]/.test(appSecret)) {
+      throw new CcdError('validation_failed', 'credential.client_secret is required for Google OAuth refresh');
+    }
+    if (isRecord(v['token'])) {
+      if (v['auth_method'] !== 'consumer') throw new CcdError('validation_failed', 'only Antigravity consumer Google login is supported');
+      const token = v['token'];
+      v = { ...v, ...token, expires_at: typeof token['expiry'] === 'string' ? Date.parse(token['expiry']) : NaN,
+        client_id: v['client_id'] ?? AGY_OAUTH_CLIENT_ID,
+        profile: typeof v['id_token_email'] === 'string' ? { email: v['id_token_email'] } : v['profile'] };
+    }
+  }
   if (!isRecord(v)) throw new CcdError('validation_failed', 'credential must be an object');
   if (authType === 'api_key') {
     const k = v['api_key'];
@@ -75,7 +95,8 @@ export function parseSecretInput(authType: AuthType, v: unknown): UpstreamSecret
   if (typeof exp !== 'number' || !Number.isSafeInteger(exp) || exp <= 0) throw new CcdError('validation_failed', 'credential.expires_at must be epoch ms');
   const rexp = v['refresh_expires_at'];
   const scope = v['scope'];
-  const cid = v['client_id'];
+  const cid = v['client_id'] ?? (provider === 'antigravity' ? AGY_OAUTH_CLIENT_ID : null);
+  if (cid !== null && (typeof cid !== 'string' || !cid || cid.length > 256 || /\s/.test(cid))) throw new CcdError('validation_failed', 'credential.client_id invalid');
   const profile = v['profile'];
   return {
     type: 'oauth',
@@ -85,6 +106,7 @@ export function parseSecretInput(authType: AuthType, v: unknown): UpstreamSecret
     refresh_expires_at: typeof rexp === 'number' && Number.isSafeInteger(rexp) ? rexp : null,
     scope: typeof scope === 'string' ? scope : null,
     client_id: typeof cid === 'string' ? cid : null,
+    ...(provider === 'antigravity' ? { client_secret: v['client_secret'] as string } : {}),
     profile_cache: isRecord(profile) ? profile : null,
     profile_fetched_at: isRecord(profile) ? 0 : null,
   };
@@ -98,6 +120,7 @@ export class UpstreamRepository {
 
   create(input: {
     name: string;
+    provider?: UpstreamProvider;
     authType: AuthType;
     secret: UpstreamSecret;
     profile?: unknown;
@@ -109,18 +132,22 @@ export class UpstreamRepository {
     const id = uuid();
     const profile = parseEgressProfile(input.profile);
     if (input.mode) profile.mode = input.mode;
-    const caps = parseCapabilities(input.capabilities, input.authType);
+    const provider = input.provider ?? 'anthropic';
+    if (provider !== 'anthropic' && provider !== 'antigravity') throw new CcdError('validation_failed', 'unknown upstream provider');
+    const caps = parseCapabilities(input.capabilities, input.authType, provider);
+    if (provider === 'antigravity' && (input.secret.type !== 'oauth' || !input.secret.client_secret)) throw new CcdError('validation_failed', 'Google OAuth requires client_secret');
     if (input.secret.type !== input.authType) throw new CcdError('validation_failed', 'credential type mismatch');
     const sealed = this.cipher.seal(id, input.secret);
     const exp = input.secret.type === 'oauth' ? input.secret.expires_at : null;
     if (getRow(this.db, 'SELECT id FROM upstream_accounts WHERE name=?', input.name)) throw new CcdError('conflict', 'account name already exists');
     run(
       this.db,
-      `INSERT INTO upstream_accounts(id,name,auth_type,status,mode,egress_profile_json,capabilities_json,credential_ciphertext,
+      `INSERT INTO upstream_accounts(id,name,provider,auth_type,status,mode,egress_profile_json,capabilities_json,credential_ciphertext,
         credential_nonce,credential_tag,key_id,credential_version,access_expires_at,max_concurrency,created_at,updated_at)
-       VALUES (?,?,?,'active',?,?,?,?,?,?,?,1,?,?,?,?)`,
+       VALUES (?,?,?,?,'active',?,?,?,?,?,?,?,1,?,?,?,?)`,
       id,
       input.name,
+      provider,
       input.authType,
       profile.mode,
       JSON.stringify(profile),
@@ -193,6 +220,7 @@ export class UpstreamRepository {
     const row = this.get(id);
     if (!row) throw new CcdError('not_found', 'account not found');
     if (secret.type !== row.auth_type) throw new CcdError('validation_failed', 'credential type mismatch');
+    if (row.provider === 'antigravity' && (secret.type !== 'oauth' || !secret.client_secret)) throw new CcdError('validation_failed', 'Google OAuth requires client_secret');
     if (!this.casUpdateSecret(row, secret, now)) throw new CcdError('conflict', 'credential changed concurrently');
     run(this.db, "UPDATE upstream_accounts SET status=CASE WHEN status='reauth_required' THEN 'active' ELSE status END, backoff_until=NULL, last_error_code=NULL WHERE id=?", id);
   }
@@ -239,7 +267,7 @@ export class UpstreamRepository {
   }
 
   capabilitiesOf(row: AccountRow): Capabilities {
-    return parseCapabilities(JSON.parse(row.capabilities_json), row.auth_type);
+    return parseCapabilities(JSON.parse(row.capabilities_json), row.auth_type, row.provider);
   }
 
   summary(row: AccountRow): UpstreamAccountSummary {
@@ -253,6 +281,7 @@ export class UpstreamRepository {
     }
     return {
       id: row.id,
+      provider: row.provider,
       name: row.name,
       auth_type: row.auth_type,
       status: row.status,
@@ -276,6 +305,7 @@ export class UpstreamRepository {
   accountContext(row: AccountRow, contextVersion: number): AccountContext {
     const caps = this.capabilitiesOf(row);
     const ctx: AccountContext = {
+      provider: row.provider,
       context_version: contextVersion,
       auth_type: row.auth_type,
       account_uuid: null,
@@ -296,6 +326,7 @@ export class UpstreamRepository {
     } catch {
       return ctx;
     }
+    if (row.provider === 'antigravity') return { ...ctx, account_uuid: str(profile, 'id') ?? str(profile, 'sub'), email_address: str(profile, 'email'), display_name: str(profile, 'name') };
     return { ...ctx, ...projectProfile(profile) };
   }
 }

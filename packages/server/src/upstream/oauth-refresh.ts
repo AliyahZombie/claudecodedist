@@ -85,17 +85,18 @@ export class CredentialProvider {
     this.upstreamRefreshCalls++;
     let res;
     try {
-      const body = Buffer.from(
-        JSON.stringify({
+      const google = row.provider === 'antigravity';
+      const fields = {
           grant_type: 'refresh_token',
           refresh_token: secret.refresh_token,
           client_id: secret.client_id ?? this.config.upstreamOAuthClientId,
+          ...(google && secret.client_secret ? { client_secret: secret.client_secret } : {}),
           ...(secret.scope ? { scope: secret.scope } : {}),
-        }),
-      );
-      res = await simpleRequest(this.config.upstreamOAuthTokenUrl, {
+      };
+      const body = Buffer.from(google ? new URLSearchParams(fields).toString() : JSON.stringify(fields));
+      res = await simpleRequest(google ? this.config.agyOAuthTokenUrl : this.config.upstreamOAuthTokenUrl, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        headers: { 'content-type': google ? 'application/x-www-form-urlencoded' : 'application/json', accept: 'application/json' },
         body,
         timeoutMs: this.config.upstreamRefreshTimeoutMs,
         maxBytes: 64 * 1024,

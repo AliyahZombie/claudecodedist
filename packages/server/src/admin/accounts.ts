@@ -31,14 +31,16 @@ export function registerAdminAccountRoutes(router: Router, s: Services): void {
   router.post('/api/admin/upstream-accounts', async (ctx) => {
     const a = admin(ctx);
     const b = expectRecord(await readJson(ctx.req, MAX_JSON));
-    rejectUnknownKeys(b, ['name', 'auth_type', 'credential', 'mode', 'egress_profile', 'capabilities', 'max_concurrency']);
+    rejectUnknownKeys(b, ['name', 'provider', 'auth_type', 'credential', 'mode', 'egress_profile', 'capabilities', 'max_concurrency']);
+    const provider = readOptionalEnum(b, 'provider', ['anthropic', 'antigravity'] as const) ?? 'anthropic';
     const authType = readEnum<AuthType>(b, 'auth_type', ['oauth', 'api_key']);
     const name = readString(b, 'name', { pattern: NAME_RE, max: 64 });
-    const secret = parseSecretInput(authType, b['credential']);
+    const secret = parseSecretInput(authType, b['credential'], provider);
     const mode = readOptionalEnum(b, 'mode', ['passthrough', 'normalize'] as const);
     const now = s.clock.now();
     const row = s.upstream.create({
       name,
+      provider,
       authType,
       secret,
       profile: validateProfile(b['egress_profile'], authType),
@@ -85,13 +87,13 @@ export function registerAdminAccountRoutes(router: Router, s: Services): void {
       // profile snapshots are versioned: every change bumps the version
       profile.version = Math.max(profile.version, old.version + 1);
     }
-    if (b['credential'] !== undefined) s.upstream.replaceSecret(id, parseSecretInput(row.auth_type, b['credential']), now);
+    if (b['credential'] !== undefined) s.upstream.replaceSecret(id, parseSecretInput(row.auth_type, b['credential'], row.provider), now);
     s.upstream.update(
       id,
       {
         ...(status ? { status } : {}),
         ...(profile ? { profile } : {}),
-        ...(b['capabilities'] !== undefined ? { capabilities: parseCapabilities(b['capabilities'], row.auth_type) } : {}),
+        ...(b['capabilities'] !== undefined ? { capabilities: parseCapabilities(b['capabilities'], row.auth_type, row.provider) } : {}),
         ...(b['max_concurrency'] !== undefined ? { maxConcurrency: readOptionalInt(b, 'max_concurrency', { min: 1, max: 10_000 }) as number } : {}),
         ...(name ? { name } : {}),
       },

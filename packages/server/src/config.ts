@@ -1,6 +1,6 @@
 /** Server configuration. No plaintext upstream credentials ever live here. */
 import { readFileSync } from 'node:fs';
-import { DEFAULT_MANAGED_HOSTS, DEFAULT_NATIVE_CLIENT_ID, isRecord } from '@ccdist/shared';
+import { AGY_MANAGED_HOSTS, SUPPORTED_AGY_VERSIONS, DEFAULT_MANAGED_HOSTS, DEFAULT_NATIVE_CLIENT_ID, isRecord } from '@ccdist/shared';
 
 export interface TelemetryRouteConfig {
   host: string;
@@ -38,6 +38,7 @@ export interface ServerConfig {
   allowInsecureUpstream: boolean;
   upstreamOAuthTokenUrl: string;
   upstreamOAuthClientId: string;
+  agyOAuthTokenUrl: string;
   upstreamConnectTimeoutMs: number;
   upstreamRefreshTimeoutMs: number;
   upstreamRefreshSkewMs: number;
@@ -61,6 +62,7 @@ export interface ServerConfig {
   leaseTtlMs: number;
   mcpCatalogWhenDisabled: 'reject' | 'empty';
   compatibleClaudeCodeVersions: string[];
+  compatibleAgyVersions: string[];
   loginRateLimitPerMinute: number;
   scryptParams: { N: number; r: number; p: number; maxmem: number };
   logRequests: boolean;
@@ -89,12 +91,13 @@ export function defaultConfig(overrides: Partial<ServerConfig> & Pick<ServerConf
     bootstrapTokenTtlSec: 24 * 3600,
     refreshReuseWindowMs: 10_000,
     nativeClientIds: [DEFAULT_NATIVE_CLIENT_ID],
-    managedHosts: [...DEFAULT_MANAGED_HOSTS],
+    managedHosts: [...DEFAULT_MANAGED_HOSTS, ...AGY_MANAGED_HOSTS],
     telemetryRoutes: [],
     upstreamOrigins: {},
     allowInsecureUpstream: false,
     upstreamOAuthTokenUrl: 'https://platform.claude.com/v1/oauth/token',
     upstreamOAuthClientId: DEFAULT_NATIVE_CLIENT_ID,
+    agyOAuthTokenUrl: 'https://oauth2.googleapis.com/token',
     upstreamConnectTimeoutMs: 15_000,
     upstreamRefreshTimeoutMs: 15_000,
     upstreamRefreshSkewMs: 120_000,
@@ -116,6 +119,7 @@ export function defaultConfig(overrides: Partial<ServerConfig> & Pick<ServerConf
     leaseTtlMs: 60_000,
     mcpCatalogWhenDisabled: 'reject',
     compatibleClaudeCodeVersions: ['2.1.337'],
+    compatibleAgyVersions: [...SUPPORTED_AGY_VERSIONS],
     loginRateLimitPerMinute: 20,
     scryptParams: { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 },
     logRequests: false,

@@ -12,9 +12,11 @@ import {
   defaultConfig,
   getRow,
   hashPassword,
+  loadMigrations,
   migrate,
   openDatabase,
   run,
+  stripPragmas,
   UpstreamRepository,
   UsageRepository,
   verifyPassword,
@@ -71,14 +73,34 @@ describe('AES-256-GCM credential envelope', () => {
 });
 
 describe('SQLite schema & migrations', () => {
+  it('upgrades a version-1 account without changing its encrypted credential or existing session', () => {
+    const db = openDatabase(':memory:');
+    try {
+      db.exec(stripPragmas(loadMigrations()[0]!.sql));
+      run(db, 'INSERT INTO schema_migrations(version,applied_at) VALUES (1,1)');
+      const cipher = new CredentialCipher(new Map([['k1', key()]]), 'k1');
+      const secret = { type: 'api_key', api_key: 'legacy-secret-api-key' };
+      const sealed = cipher.seal('legacy', secret);
+      run(db, `INSERT INTO upstream_accounts(id,name,auth_type,egress_profile_json,capabilities_json,credential_ciphertext,credential_nonce,credential_tag,key_id,created_at,updated_at)
+        VALUES ('legacy','legacy','api_key','{}','{}',?,?,?,'k1',1,1)`, sealed.ciphertext, sealed.nonce, sealed.tag);
+      run(db, "INSERT INTO users(id,username,role,created_at,updated_at) VALUES ('legacy-user','legacy-user','member',1,1)");
+      run(db, `INSERT INTO client_sessions(id,user_id,upstream_account_id,kind,installation_id,device_id,account_context_json,scope_json,created_at,expires_at)
+        VALUES ('legacy-session','legacy-user','legacy','control','legacy-install',?,'{}','[]',1,9999999999999)`, 'd'.repeat(64));
+      assert.deepEqual(migrate(db), [2]);
+      const repository = new UpstreamRepository(db, cipher); const row = repository.get('legacy')!;
+      assert.equal(row.provider, 'anthropic'); assert.deepEqual(repository.decrypt(row), secret);
+      assert.deepEqual(Buffer.from(row.credential_ciphertext), Buffer.from(sealed.ciphertext));
+      assert.equal(getRow<{ account_context_json: string }>(db, "SELECT account_context_json FROM client_sessions WHERE id='legacy-session'")?.account_context_json, '{}');
+    } finally { db.close(); }
+  });
   it('creates exactly the 11 STRICT tables and 32 indexes of §12, idempotently', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ccdist-mig-'));
     try {
       const path = join(dir, 'x.sqlite');
       const db = openDatabase(path);
-      assert.deepEqual(migrate(db), [1]);
+      assert.deepEqual(migrate(db), [1, 2]);
       assert.deepEqual(migrate(db), [], 'second run is a no-op');
-      assert.equal(currentSchemaVersion(db), 1);
+      assert.equal(currentSchemaVersion(db), 2);
       const tables = allRows<{ name: string; sql: string }>(db, "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
       assert.deepEqual(
         tables.map((t) => t.name),

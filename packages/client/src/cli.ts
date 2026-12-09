@@ -14,12 +14,13 @@ import { applyUmask, Paths } from './state/paths.js';
 export const CLIENT_VERSION = '0.1.0';
 export const CLIENT_PROTOCOL_VERSION = PROTOCOL_VERSION;
 
-const HELP = `ccdist ${CLIENT_VERSION} — run the unmodified Claude Code CLI through a ccdist gateway
+const HELP = `ccdist ${CLIENT_VERSION} — run unmodified Claude Code or Antigravity through a ccdist gateway
 
 Usage:
   ccdist login --server <https-url> (--token <t> | --token-stdin | --username <name>) [--server-ca <pem>]
   ccdist install <bundle.zip> [--delete-bundle]
   ccdist run [--] [<claude args...>]
+  ccdist run-agy [--] [<agy args...>]
   ccdist status [--json]
   ccdist usage [--from <ISO8601>] [--to <ISO8601>] [--by-model] [--json]
   ccdist logout [--purge-ca]
@@ -27,6 +28,7 @@ Usage:
 Environment:
   CCDIST_HOME              state directory (default ~/.ccdist)
   CCDIST_CLAUDE_PATH       absolute path of the claude executable (default: PATH lookup)
+  CCDIST_AGY_PATH          absolute path of the agy executable (default: PATH lookup)
   CCDIST_LOG               error | warn | info | debug (stderr only)
   CCDIST_TUNNEL_POLICY     public (default) | deny  — raw tunnels to non-managed hosts
   CCDIST_TUNNEL_ALLOW      comma list of hosts/IPs allowed even if private (admin opt-in)
@@ -58,12 +60,13 @@ export async function main(argv: string[], out: Out = stdio, env: NodeJS.Process
         return await loginCommand(paths, rest, out);
       case 'install':
         return await installCommand(paths, rest, out);
-      case 'run': {
+      case 'run':
+      case 'run-agy': {
         if (rest.length === 1 && (rest[0] === '--help' || rest[0] === '-h')) {
-          out.stdout('Usage: ccdist run [--] [<claude args...>]\n\nAll arguments are passed unchanged to Claude Code. Use ccdist run -- --help for Claude help.\nPermissions and other supported user preferences persist in CCDIST_HOME/claude-settings.json.\n');
+          out.stdout(cmd === 'run-agy' ? 'Usage: ccdist run-agy [--] [<agy args...>]\n\nAll arguments are passed unchanged to Antigravity. Use ccdist run-agy -- --help for native help.\nPermissions and supported preferences persist in CCDIST_HOME/agy-settings.json.\n' : 'Usage: ccdist run [--] [<claude args...>]\n\nAll arguments are passed unchanged to Claude Code. Use ccdist run -- --help for Claude help.\nPermissions and other supported user preferences persist in CCDIST_HOME/claude-settings.json.\n');
           return EXIT.ok;
         }
-        const r = await runCommand(paths, rest, { env });
+        const r = await runCommand(paths, rest, { env, client: cmd === 'run-agy' ? 'agy' : 'claude' });
         if (r.signal) {
           reraise(r.signal);
           return null;

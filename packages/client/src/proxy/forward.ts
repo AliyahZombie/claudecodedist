@@ -21,7 +21,7 @@
 import { randomUUID } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import https from 'node:https';
-import { FORWARD_HEADERS, FORWARD_PREFIX, isOAuthTokenRoute, makeAnthropicErrorEnvelope, parseForwardTarget, type AuthSource } from '@ccdist/shared';
+import { AGY_MANAGED_HOSTS, FORWARD_HEADERS, FORWARD_PREFIX, isOAuthTokenRoute, makeGoogleErrorEnvelope, makeAnthropicErrorEnvelope, parseForwardTarget, type AuthSource } from '@ccdist/shared';
 import { log } from '../log.js';
 import { tunnelHost } from './connect.js';
 import type { ProxyContext } from './listener.js';
@@ -33,12 +33,12 @@ const GATEWAY_BEARER_RE = /^Bearer (ccd_acc_[A-Za-z0-9_-]{32,128})$/;
 /** time allowed for the gateway to start responding (body upload + upstream first byte) */
 export const GATEWAY_HEADERS_TIMEOUT_MS = 10 * 60_000;
 
-function sendLocalError(res: ServerResponse, status: number, message: string, requestId: string): void {
+function sendLocalError(res: ServerResponse, status: number, message: string, requestId: string, host?: string): void {
   if (res.headersSent) {
     res.destroy();
     return;
   }
-  const body = JSON.stringify(makeAnthropicErrorEnvelope(status, `ccdist: ${message}`, null));
+  const body = JSON.stringify(host && AGY_MANAGED_HOSTS.includes(host) ? makeGoogleErrorEnvelope(status, `ccdist: ${message}`) : makeAnthropicErrorEnvelope(status, `ccdist: ${message}`, null));
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)), 'x-ccdist-client-request-id': requestId });
   res.end(body);
 }
@@ -152,35 +152,35 @@ export function handleManagedRequest(ctx: ProxyContext, req: IncomingMessage, re
   const host = tunnelHost.get(req.socket);
   if (!host) {
     req.resume();
-    sendLocalError(res, 400, 'request did not arrive through a managed tunnel', clientRequestId);
+    sendLocalError(res, 400, 'request did not arrive through a managed tunnel', clientRequestId, host);
     return;
   }
   const rawUrl = req.url ?? '';
   if (!rawUrl.startsWith('/')) {
     req.resume();
-    sendLocalError(res, 400, 'only origin-form request targets are supported', clientRequestId);
+    sendLocalError(res, 400, 'only origin-form request targets are supported', clientRequestId, host);
     return;
   }
   if (!hostHeaderMatches(req.headers.host, host)) {
     ctx.stats.denied++;
     req.resume();
-    sendLocalError(res, 421, 'Host header does not match the CONNECT authority', clientRequestId);
+    sendLocalError(res, 421, 'Host header does not match the CONNECT authority', clientRequestId, host);
     return;
   }
   if (req.headers.upgrade !== undefined) {
     req.resume();
-    sendLocalError(res, 501, 'protocol upgrades (WebSocket/h2c) are not supported', clientRequestId);
+    sendLocalError(res, 501, 'protocol upgrades (WebSocket/h2c) are not supported', clientRequestId, host);
     return;
   }
   if (req.headers.trailer !== undefined) {
     req.resume();
-    sendLocalError(res, 400, 'request trailers are not supported', clientRequestId);
+    sendLocalError(res, 400, 'request trailers are not supported', clientRequestId, host);
     return;
   }
   const target = parseForwardTarget(FORWARD_PREFIX + rawUrl);
   if (!target.ok) {
     req.resume();
-    sendLocalError(res, 400, `invalid request target (${target.reason})`, clientRequestId);
+    sendLocalError(res, 400, `invalid request target (${target.reason})`, clientRequestId, host);
     return;
   }
   const gw = ctx.gateway;
@@ -245,7 +245,7 @@ export function handleManagedRequest(ctx: ProxyContext, req: IncomingMessage, re
     log.debug(`gateway hop failed for ${routeKey}: ${(e as NodeJS.ErrnoException).code ?? e.message}`);
     if (!responded) {
       req.resume();
-      sendLocalError(res, 502, 'the ccdist gateway is unreachable', clientRequestId);
+      sendLocalError(res, 502, 'the ccdist gateway is unreachable', clientRequestId, host);
     } else res.destroy();
   });
   // client (native CLI) went away before the response completed → abort the gateway hop

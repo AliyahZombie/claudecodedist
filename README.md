@@ -4,6 +4,8 @@
 
 ClaudeCodeDist（`ccdist`）让多个用户通过一个自托管网关，使用**未经修改的原版 Claude Code CLI**，共享由管理员托管的上游账号。系统按用户精确统计 token 用量。用户只持有网关签发的短期令牌；上游 OAuth / API Key 只以加密形式保存在服务端，绝不下发到客户端。
 
+同时支持 **Antigravity CLI (`agy`) 1.5.27 的 Google 个人登录账号共享**：使用 `ccdist run-agy`，沿用隔离运行、服务端凭据托管、流式透传和分用户计量。Google 与 Anthropic 账号分别调度，凭据不会跨提供方注入。配置及实测协议见 [Antigravity 接入](docs/antigravity.md)。
+
 - 零运行时第三方依赖：仅用 Node.js 24 标准库（`node:sqlite`、`node:https`、`node:crypto` …）和系统 OpenSSL 3.0
 - 原版 CLI 不修改、不注入。`ccdist run` 为其准备隔离的配置目录与登录态，并通过回环 HTTPS 代理把受管请求转交给网关
 - 流式响应逐 chunk 原字节透传，支持背压，不整包缓冲；旁路解析 SSE 精确记账
@@ -61,6 +63,7 @@ docs/           架构与协议研究
 | Node.js | `>= 24.23.0 < 25`（需要 `node:sqlite`） |
 | OpenSSL | 3.0.x（客户端签发本地 CA / 叶子证书，`openssl` 在 PATH 中或由 `CCDIST_OPENSSL` 指定） |
 | Claude Code | `2.1.337`（客户端适配器所验证的版本；其他版本会被 `ccdist run` 拒绝） |
+| Antigravity（可选） | `1.5.27`，Google 个人登录；使用 `ccdist run-agy` |
 | 操作系统 | Linux / macOS（服务端推荐部署在 TLS 反向代理之后，或直接配置证书） |
 
 ## 快速上手
@@ -162,6 +165,8 @@ ccdist run                      # 交互式 TUI
 ccdist run -p "reply ok"        # 参数原样透传给 claude；退出码与信号原样传回
 ccdist run --permission-mode auto -p "reply ok"
 ccdist run -- --help            # 原版 Claude 帮助；run --help 查看 ccdist 帮助
+ccdist run-agy -p "reply ok"     # 原版 Antigravity；需绑定 Google Antigravity 上游
+ccdist run-agy models           # 原版模型列表；参数原样透传
 ccdist usage [--from 2026-12-01T00:00:00Z] [--to …] [--by-model] [--json]
 ccdist logout [--purge-ca]      # 吊销控制会话及其全部 run 会话，删除本地凭据
 ```
@@ -173,6 +178,8 @@ ccdist logout [--purge-ca]      # 吊销控制会话及其全部 run 会话，�
 权限设置保存在独立的 `CCDIST_HOME/claude-settings.json`（默认 `~/.ccdist/claude-settings.json`，0600）。每次启动载入隔离 `settings.json`，退出前白名单过滤后加锁、合并并原子回写，保留权限模式与 allow/deny/ask 规则、额外目录、原生权限确认状态，以及支持的模型/输出偏好。不会导入真实 `~/.claude*`，不会保存 `env`、`apiKeyHelper`、hooks、插件、MCP、账户或 token。并发运行合并独立修改；同一标量冲突由最后结束的修改覆盖。工作区信任由原版 CLI 确认；临时命令行参数遵循 Claude 自己的持久化规则。
 
 客户端环境变量：`CCDIST_HOME`（默认 `~/.ccdist`）、`CCDIST_CLAUDE_PATH`、`CCDIST_LOG=debug`（只输出到 stderr，并统计代理路由与状态码）、`CCDIST_TUNNEL_POLICY=public|deny`、`CCDIST_TUNNEL_ALLOW`、`CCDIST_TUNNEL_PORTS`、`CCDIST_OPENSSL`。
+
+`CCDIST_AGY_PATH` 可指定原版 `agy` 的绝对路径，默认从 PATH 查找。Antigravity 使用每次 run 独立的 HOME/XDG 目录及文件登录存储；权限与基础偏好另存为 `CCDIST_HOME/agy-settings.json`。完整接入步骤见 [Antigravity 文档](docs/antigravity.md)。
 
 ## 受管路由（Claude Code 2.1.337）
 

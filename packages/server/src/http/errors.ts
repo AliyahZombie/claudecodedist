@@ -5,6 +5,7 @@ import {
   isCcdError,
   makeAnthropicErrorEnvelope,
   makeErrorEnvelope,
+  makeGoogleErrorEnvelope,
   parseJsonBody,
   type ErrorCode,
 } from '@ccdist/shared';
@@ -35,14 +36,14 @@ export function toCcdError(e: unknown): CcdError {
   return new CcdError('internal_error', 'internal error');
 }
 
-export function sendError(res: ServerResponse, e: unknown, requestId: string | null, style: 'api' | 'anthropic' = 'api'): void {
+export function sendError(res: ServerResponse, e: unknown, requestId: string | null, style: 'api' | 'anthropic' | 'google' = 'api'): void {
   const err = toCcdError(e);
   const headers: Record<string, string> = {};
   if (err.retryAfter !== undefined) headers['retry-after'] = String(err.retryAfter);
   if (requestId) headers['x-ccdist-request-id'] = requestId;
   if (err.status === 401) headers['www-authenticate'] = 'Bearer realm="ccdist"';
   const message = err.code === 'internal_error' ? 'internal error' : err.message;
-  const body = style === 'anthropic' ? makeAnthropicErrorEnvelope(err.status, message, requestId) : makeErrorEnvelope(err.code as ErrorCode, message, requestId);
+  const body = style === 'google' ? makeGoogleErrorEnvelope(err.status, message) : style === 'anthropic' ? makeAnthropicErrorEnvelope(err.status, message, requestId) : makeErrorEnvelope(err.code as ErrorCode, message, requestId);
   sendJson(res, err.status, body, headers);
 }
 

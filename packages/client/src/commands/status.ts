@@ -13,6 +13,24 @@ import { loadConfig, loadCredentials } from '../state/store.js';
 import { parse, type Out } from './common.js';
 import { realpathSync } from 'node:fs';
 import { basename } from 'node:path';
+import { join } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { SUPPORTED_AGY_VERSIONS } from '@ccdist/shared';
+import { agyVersion, resolveAgyExecutable } from '../agy/adapter-1.5.27.js';
+import { buildAgyChildEnv } from '../agy/environment.js';
+
+async function agyInfo(env: NodeJS.ProcessEnv) {
+  let path: string | null = null;
+  let dir: string | null = null;
+  try {
+    path = resolveAgyExecutable(env);
+    dir = mkdtempSync(join(tmpdir(), 'ccdist-agy-version-'));
+    const version = await agyVersion(path, buildAgyChildEnv(env, { configDir: dir, proxyUrl: 'http://127.0.0.1:9', caCertPath: '/nonexistent', bundlePath: '/nonexistent' }));
+    return { path, version, supported: SUPPORTED_AGY_VERSIONS.includes(version) };
+  } catch { return { path, version: null, supported: false }; }
+  finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
+}
 
 function claudeInfo(env: NodeJS.ProcessEnv): { path: string | null; version: string | null; supported: boolean } {
   try {
@@ -56,12 +74,14 @@ export async function statusCommand(paths: Paths, args: string[], out: Out, env:
         }
       : null,
     claude_code: claudeInfo(env),
+    antigravity: await agyInfo(env),
     openssl,
     ca: caSummary(paths),
     capabilities: cfg?.client_config.capabilities ?? null,
     account_context: cfg
       ? {
           auth_type: cfg.account_context.auth_type,
+          provider: cfg.account_context.provider ?? 'anthropic',
           context_version: cfg.account_context.context_version,
           organization_name: cfg.account_context.organization_name,
           organization_type: cfg.account_context.organization_type,
@@ -106,6 +126,8 @@ export async function statusCommand(paths: Paths, args: string[], out: Out, env:
   if (creds) lines.push(`Control token:  access expires ${new Date(creds.access_expires_at_ms).toISOString()}, refresh expires ${new Date(creds.refresh_expires_at_ms).toISOString()}`);
   const cc = report['claude_code'] as { path: string | null; version: string | null; supported: boolean };
   lines.push(`Claude Code:    ${cc.path ?? 'not found'}${cc.version ? ` ${cc.version}` : ''}${cc.path ? (cc.supported ? ' (supported)' : ' (unsupported/unknown version)') : ''}`);
+  const agy = report['antigravity'] as { path: string | null; version: string | null; supported: boolean };
+  lines.push(`Antigravity:    ${agy.path ?? 'not found'}${agy.version ? ` ${agy.version}` : ''}${agy.path ? (agy.supported ? ' (supported)' : ' (unsupported/unknown version)') : ''}`);
   lines.push(`OpenSSL:        ${openssl ?? 'not found'}`);
   const ca = report['ca'] as ReturnType<typeof caSummary>;
   lines.push(`Local CA:       ${ca.present ? `${ca.valid ? 'valid' : 'INVALID'} until ${ca.not_after ?? '?'}` : 'not created yet (created on first run)'}`);

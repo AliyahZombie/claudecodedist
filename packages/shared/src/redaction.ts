@@ -28,6 +28,9 @@ const VALUE_PATTERNS: [RegExp, string][] = [
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${REDACTED}`],
   [/\bccd_(boot|acc|ref)_[A-Za-z0-9_-]{8,}/g, `ccd_$1_${REDACTED}`],
   [/\bsk-ant-[A-Za-z0-9_-]{6,}/g, `sk-ant-${REDACTED}`],
+  [/\bya29\.[A-Za-z0-9._~-]{8,}/g, REDACTED],
+  [/\b1\/\/[A-Za-z0-9._~-]{8,}/g, REDACTED],
+  [/\bGOCSPX-[A-Za-z0-9_-]{8,}/g, REDACTED],
   [/\b(sk|rk|pk)-[A-Za-z0-9_-]{20,}/g, `$1-${REDACTED}`],
   [/("?(?:refresh_token|access_token|api_key|password|client_secret|bootstrap_token)"?\s*[:=]\s*"?)[^"&\s,}]+/gi, `$1${REDACTED}`],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, REDACTED],
@@ -73,6 +76,7 @@ export function redactValue(v: unknown, depth = 0): unknown {
 /** Heuristic for "secret-looking" unknown values that must not be persisted in raw usage JSON. */
 export function looksLikeSecret(s: string): boolean {
   if (/^(Bearer\s+)?(ccd_(boot|acc|ref)_|sk-ant-)/i.test(s)) return true;
+  if (/^(ya29\.|1\/\/|GOCSPX-)/.test(s)) return true;
   if (/^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./.test(s)) return true; // JWT
   return false;
 }

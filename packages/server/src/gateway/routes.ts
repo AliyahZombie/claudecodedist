@@ -10,6 +10,7 @@
  */
 import {
   CC_ACCOUNT_ROUTES,
+  AGY_CODE_HOSTS, AGY_OAUTH_HOST, AGY_OAUTH_PATH, AGY_USERINFO_HOST, AGY_USERINFO_PATH, AGY_TELEMETRY_HOST,
   CC_AUXILIARY_ROUTES,
   MANAGED_HOSTS,
   OAUTH_TOKEN_PATH,
@@ -17,12 +18,14 @@ import {
   type Capabilities,
   type ClientConfig,
   type UpstreamAuthPolicy,
+  type UpstreamProvider,
 } from '@ccdist/shared';
 import type { ServerConfig } from '../config.js';
 
-export type RouteKind = 'messages' | 'oauth_token' | 'profile' | 'settings' | 'policy_limits' | 'mcp_catalog' | 'mcp_proxy' | 'auxiliary' | 'telemetry' | 'account' | 'inference_aux';
+export type RouteKind = 'messages' | 'oauth_token' | 'profile' | 'settings' | 'policy_limits' | 'mcp_catalog' | 'mcp_proxy' | 'auxiliary' | 'telemetry' | 'account' | 'inference_aux' | 'agy_inference' | 'local';
 
 export interface RouteMatch {
+  provider: UpstreamProvider | null;
   kind: RouteKind;
   /** stable route identifier (diagnostics) */
   id: string;
@@ -39,6 +42,7 @@ export interface RouteMatch {
 }
 
 interface StaticRoute {
+  provider?: UpstreamProvider;
   id: string;
   host: string;
   methods: readonly string[];
@@ -53,7 +57,27 @@ interface StaticRoute {
 
 const MCP_PATH_RE = /^\/v1\/mcp\/[A-Za-z0-9_-]{1,128}(\/[A-Za-z0-9._~-]{1,128}){0,8}$/;
 
+const agyRoute = (host: string, path: string, kind: RouteKind, capability: keyof Capabilities | null, scope: string | null, upstreamAuth: UpstreamAuthPolicy): StaticRoute => ({
+  provider: 'antigravity', id: `agy_${path.split(':').at(-1)?.replace(/\W/g, '_')}`, host, methods: ['POST'], path, display: path, kind, capability, scope, upstreamAuth, oauthOnly: true,
+});
+
+export const AGY_ROUTES: readonly StaticRoute[] = [
+  ...AGY_CODE_HOSTS.flatMap((host) => [
+    ...['streamGenerateContent', 'generateContent'].map((name) => agyRoute(host, `/v1internal:${name}`, 'agy_inference', 'messages', 'user:inference', 'account')),
+    agyRoute(host, '/v1internal:countTokens', 'inference_aux', 'messages', 'user:inference', 'account'),
+    ...['loadCodeAssist', 'fetchUserInfo', 'fetchAdminControls', 'fetchAvailableModels', 'retrieveUserQuotaSummary', 'listExperiments'].map((name) => agyRoute(host, `/v1internal:${name}`, 'auxiliary', 'nativeProfile', 'user:profile', 'account')),
+    { ...agyRoute(host, '/v1internal/cascadeNuxes', 'auxiliary', 'nativeProfile', 'user:profile', 'account'), methods: ['GET'] },
+    // Trajectory ACLs and binary telemetry do not belong to the shared account.
+    agyRoute(host, '/v1internal:writeTrajectoryAcls', 'local', null, null, 'none'),
+    agyRoute(host, '/v1internal:recordTrajectoryAnalytics', 'local', null, null, 'none'),
+  ]),
+  agyRoute(AGY_OAUTH_HOST, AGY_OAUTH_PATH, 'oauth_token', null, null, 'none'),
+  { ...agyRoute(AGY_USERINFO_HOST, AGY_USERINFO_PATH, 'account', 'nativeProfile', 'user:profile', 'account'), methods: ['GET'] },
+  agyRoute(AGY_TELEMETRY_HOST, '/log', 'local', null, null, 'none'),
+];
+
 export const STATIC_ROUTES: readonly StaticRoute[] = [
+  ...AGY_ROUTES,
   { id: 'messages', host: MANAGED_HOSTS.api, methods: ['POST'], path: '/v1/messages', kind: 'messages', scope: 'user:inference', capability: 'messages', upstreamAuth: 'account', display: '/v1/messages' },
   { id: 'profile', host: MANAGED_HOSTS.api, methods: ['GET'], path: '/api/oauth/profile', kind: 'profile', scope: 'user:profile', capability: 'nativeProfile', upstreamAuth: 'account', display: '/api/oauth/profile', oauthOnly: true },
   { id: 'settings', host: MANAGED_HOSTS.api, methods: ['GET'], path: '/api/claude_code/settings', kind: 'settings', scope: 'user:profile', capability: 'remoteSettings', upstreamAuth: 'account', display: '/api/claude_code/settings', oauthOnly: true },
@@ -86,7 +110,7 @@ export function matchRoute(config: ServerConfig, host: string, method: string, p
         methodMismatch = true;
         continue;
       }
-      return { kind: r.kind, id: r.id, host, scope: r.scope, capability: r.capability, upstreamAuth: r.upstreamAuth, metered: r.kind === 'messages', oauthOnly: r.oauthOnly === true };
+      return { provider: r.provider ?? 'anthropic', kind: r.kind, id: r.id, host, scope: r.scope, capability: r.capability, upstreamAuth: r.upstreamAuth, metered: r.kind === 'messages' || r.kind === 'agy_inference', oauthOnly: r.oauthOnly === true };
     }
   }
   for (const t of config.telemetryRoutes) {
@@ -98,19 +122,21 @@ export function matchRoute(config: ServerConfig, host: string, method: string, p
       continue;
     }
     // administrator-configured telemetry hosts never receive upstream credentials
-    return { kind: 'telemetry', id: 'configured_telemetry', host, scope: null, capability: null, upstreamAuth: 'none', metered: false, oauthOnly: false };
+    return { provider: null, kind: 'telemetry', id: 'configured_telemetry', host, scope: null, capability: null, upstreamAuth: 'none', metered: false, oauthOnly: false };
   }
   return methodMismatch ? 'method' : null;
 }
 
-export function allManagedHosts(config: ServerConfig): string[] {
+export function allManagedHosts(config: ServerConfig, provider?: UpstreamProvider): string[] {
+  if (provider) return [...new Set(clientRoutes(config, provider).map((r) => r.host))];
   return [...new Set([...config.managedHosts, ...config.telemetryRoutes.map((t) => t.host)])];
 }
 
-export function clientRoutes(config: ServerConfig): ClientConfig['routes'] {
+export function clientRoutes(config: ServerConfig, provider?: UpstreamProvider): ClientConfig['routes'] {
   const out: ClientConfig['routes'] = [];
   for (const r of STATIC_ROUTES) {
     if (!config.managedHosts.includes(r.host)) continue;
+    if (provider && (r.provider ?? 'anthropic') !== provider) continue;
     for (const m of r.methods) out.push({ host: r.host, method: m, path: r.display, capability: r.capability });
   }
   for (const t of config.telemetryRoutes) for (const m of t.methods) out.push({ host: t.host, method: m, path: t.path, capability: null });

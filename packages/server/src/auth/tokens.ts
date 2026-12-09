@@ -9,7 +9,7 @@ import { CcdError, TOKEN_PREFIX, type OAuthErrorCode, type TokenKind, type Token
 import type { ServerConfig } from '../config.js';
 import { getRow, immediate, run, type Db } from '../db/connection.js';
 import { sha256Hex, uuid } from '../util.js';
-import { getSession, revokeSessionCascade, sessionScopes, type SessionRow } from './sessions.js';
+import { getSession, revokeSessionCascade, sessionAccountContext, sessionScopes, type SessionRow } from './sessions.js';
 import type { UserRow } from './users.js';
 
 export const TOKEN_RE = /^ccd_(boot|acc|ref)_[A-Za-z0-9_-]{43}$/;
@@ -140,7 +140,7 @@ export class TokenService {
    * Atomic refresh rotation. `expectKind` keeps control and run refresh tokens
    * apart (`/api/auth/refresh` vs native `/v1/oauth/token`).
    */
-  rotate(refreshToken: string, expectKind: 'control' | 'run', now: number): RotateResult {
+  rotate(refreshToken: string, expectKind: 'control' | 'run', now: number, expectProvider?: 'anthropic' | 'antigravity'): RotateResult {
     if (!TOKEN_RE.test(refreshToken) || !refreshToken.startsWith(TOKEN_PREFIX.refresh)) {
       return { ok: false, error: 'invalid_grant', description: 'invalid refresh token' };
     }
@@ -149,6 +149,7 @@ export class TokenService {
       if (!tok || tok.session_id === null) return { ok: false, error: 'invalid_grant', description: 'invalid refresh token' };
       const session = getSession(this.db, tok.session_id);
       if (!session || session.kind !== expectKind) return { ok: false, error: 'invalid_grant', description: 'invalid refresh token' };
+      if (expectProvider && (sessionAccountContext(session).provider ?? 'anthropic') !== expectProvider) return { ok: false, error: 'invalid_grant', description: 'refresh token belongs to another provider' };
       if (tok.revoked_at !== null || session.revoked_at !== null) return { ok: false, error: 'invalid_grant', description: 'refresh token revoked' };
       if (tok.rotated_to_id !== null || tok.used_at !== null) {
         const usedAt = tok.used_at ?? 0;
