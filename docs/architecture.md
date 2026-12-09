@@ -436,7 +436,7 @@ OAuth secret payload：`{access_token,refresh_token,expires_at,refresh_expires_a
 表中的 api/platform/mcp-proxy 分别是 `api.anthropic.com`/`platform.claude.com`/`mcp-proxy.anthropic.com`。`/v1/mcp/*` 可能包含 SSE/长连接，复用取消/背压，但不要把 MCP 内容中的 usage 字样误算为模型用量；协议返回真正模型计费信息时需新增明确适配器。
 
 阶段 3B 实测中，2.1.337 的 `-p` 运行会向 `api.anthropic.com` 发送上表中的 5 类辅助/遥测请求，其中 `GET /api/directory/server-urls` 不带 `Authorization`。对 CLI 未带网关 Bearer 的受管请求，本地代理在发往网关的外层请求上附带本 run 当前有效的网关 access token（初始为 run 会话令牌；网关接受了 CLI 的新 Bearer，或本地 `/v1/oauth/token` 刷新成功后更新），并发送 `X-CCDist-Auth-Source: run`，网关据此按路由的 `mirror` 策略不注入上游凭据。该令牌只出现在发往网关的请求中，不进入原始隧道、非受管域名或上游；刷新端点永不附带。
-`/api/event_logging/v2/batch` 的 `normalize` 默认限制 body 为 2 MiB（gzip 解压同样有界），要求 `{events:[...]}` 结构；畸形或超限请求会拒绝，不会回退原样发送。事件和 `/api/eval/sdk-*` POST 中的设备/用户/账号/组织/会话 ID 及 OS、架构、平台、运行时、版本、终端字段按账号 `telemetryNormalization` 统一；会话 ID 使用 `identity_mappings`，与 messages body 和 `x-claude-code-session-id` 一致。绝对路径、主机名、PID 等本机字段会移除。旧 profile 中显式 `forward` 和 `sink_200` 继续有效。其他独立 telemetry 主机仍需管理员配置路由；不受管域名保持原始隧道。
+`/api/event_logging/v2/batch` 的 `normalize` 默认限制 body 为 2 MiB（gzip 解压同样有界），要求 `{events:[...]}` 结构；畸形或超限请求会拒绝，不会回退原样发送。事件中的设备/用户/账号/组织/会话 ID 及 OS、架构、平台、运行时、版本、终端字段按账号 `telemetryNormalization` 统一；会话 ID 使用 `identity_mappings`，与 messages body 和 `x-claude-code-session-id` 一致。绝对路径、主机名、PID 等本机字段会移除。`/api/eval/sdk-*` 是功能资格与 rollout evaluation，请求体原样转发，避免归一化用户身份、平台或 CLI 版本后改变上游功能判定。旧 profile 中显式 `forward` 和 `sink_200` 继续适用于 event logging。其他独立 telemetry 主机仍需管理员配置路由；不受管域名保持原始隧道。
 
 profile 取同一 pinned 账号真实缓存的白名单投影，`oauthAccount` 初始化和 GET 返回保持 account/org/tier 一致。网关自有 user_id 与上游 account UUID 分属不同身份域，统计始终使用认证 user_id。平台本地 refresh 只替换客户端 token，不改变 pinned account。原生登录适配器需要哪些 profile 可选字段由 fixture schema 和版本验收确定，不能从报告中未记录的值构造“实测完整字段”。
 

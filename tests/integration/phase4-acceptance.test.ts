@@ -84,10 +84,7 @@ describe('phase 4 · CC 2.1.337 auxiliary + telemetry routes at the gateway', ()
       assert.equal(up.headers.authorization, 'Bearer upstream-access-initial-aux', c.id);
       assert.equal(up.headers['user-agent'], 'claude-cli/2.1.337 (external, sdk-cli)');
       if ('body' in c) {
-        const forwarded = JSON.parse(up.body.toString());
-        const original = JSON.parse(c.body);
-        assert.equal(forwarded.attributes.id, userId, 'eval SDK identity is mapped to the service user');
-        assert.notEqual(forwarded.attributes.id, original.attributes.id);
+        assert.deepEqual(up.body, Buffer.from(c.body), 'feature evaluation input is forwarded byte-for-byte');
       }
       const raw = JSON.stringify(up.rawHeaders);
       assert.ok(!raw.includes('ccd_') && !/x-ccdist-/i.test(raw), `${c.id}: no gateway token / envelope header upstream`);
@@ -691,13 +688,8 @@ describe(`phase 4 · real Claude Code 2.1.337: auxiliary/telemetry endpoints, tw
     assert.ok(evals.length >= 1);
     for (const r of evals) {
       const b = JSON.parse(r.body.toString());
-      const owner = serviceSessions.find((s) => s.device_id === b.attributes.deviceID);
-      assert.ok(owner);
-      assert.equal(b.attributes.id, owner.user_id);
-      assert.equal(b.attributes.organizationUUID, JSON.parse(owner.account_context_json).organization_uuid);
-      assert.equal(b.attributes.accountUUID, JSON.parse(owner.account_context_json).account_uuid);
-      assert.equal(b.attributes.platform, 'ccdist');
-      assert.equal(b.attributes.appVersion, '0.1.0');
+      assert.equal(b.attributes.appVersion, '2.1.337', 'upstream receives the native CLI version for feature evaluation');
+      assert.notEqual(b.attributes.platform, 'ccdist', 'feature evaluation keeps the native platform attribute');
     }
     const anon = reqs.filter((r) => r.url === '/api/directory/server-urls');
     assert.equal(anon.length, 2);

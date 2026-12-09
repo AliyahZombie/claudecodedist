@@ -173,8 +173,11 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
     body = r.body;
     modified = r.modified;
   }
-  if (normalizeTelemetry || (isEvalPost && profile.telemetry === 'normalize')) {
-    body = normalizeTelemetryBody(body, singleHeader(req, 'content-encoding'), route.kind === 'telemetry' ? 'events' : 'eval', {
+  if (normalizeTelemetry) {
+    // Feature evaluations can decide account/model capabilities and rollouts.
+    // Preserve native SDK attributes on /api/eval/* so upstream evaluates the
+    // same client identity and version it would see without this gateway.
+    body = normalizeTelemetryBody(body, singleHeader(req, 'content-encoding'), 'events', {
       profile,
       deviceId: auth.session.device_id,
       userId: auth.user.id,
