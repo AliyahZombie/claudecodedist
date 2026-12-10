@@ -52,9 +52,9 @@ export function selfPaths(): Set<string> {
   return out;
 }
 
-export function resolveNativeExecutable(name: 'claude' | 'agy', env: NodeJS.ProcessEnv = process.env): string {
+export function resolveNativeExecutable(name: 'claude' | 'agy' | 'antigravity', env: NodeJS.ProcessEnv = process.env): string {
   const self = selfPaths();
-  const key = name === 'agy' ? 'CCDIST_AGY_PATH' : 'CCDIST_CLAUDE_PATH';
+  const key = name === 'agy' ? 'CCDIST_AGY_PATH' : name === 'antigravity' ? 'CCDIST_AGY_APP_PATH' : 'CCDIST_CLAUDE_PATH';
   const explicit = env[key];
   if (explicit) {
     if (!isAbsolute(explicit)) throw networkError(`${key} must be an absolute path`);
@@ -94,7 +94,7 @@ export interface ChildExit {
 }
 
 export interface LaunchOptions {
-  name?: 'claude' | 'agy';
+  name?: 'claude' | 'agy' | 'antigravity';
   path: string;
   args: string[];
   env: NodeJS.ProcessEnv;

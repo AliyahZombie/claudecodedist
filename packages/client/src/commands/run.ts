@@ -30,9 +30,10 @@ import { SUPPORTED_AGY_VERSIONS } from '@ccdist/shared';
 import { agyVersion, resolveAgyExecutable, writeIsolatedAgyLogin } from '../agy/adapter-1.5.27.js';
 import { buildAgyChildEnv } from '../agy/environment.js';
 import { loadAgySettings, saveAgySettings } from '../state/agy-settings.js';
+import { agyAppVersion, resolveAgyAppExecutable, writeIsolatedAgyAppLogin } from '../agy/app-2.39.0.js';
 
 export interface RunOptions {
-  client?: 'claude' | 'agy';
+  client?: 'claude' | 'agy' | 'agy-app';
   env?: NodeJS.ProcessEnv;
   cwd?: string;
 }
@@ -72,11 +73,14 @@ async function probeVersion(paths: Paths, nativePath: string, env: NodeJS.Proces
 }
 
 export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptions = {}): Promise<RunResult> {
-  const isAgy = opts.client === 'agy';
-  const name = isAgy ? 'agy' : 'claude';
+  const isApp = opts.client === 'agy-app';
+  const isAgy = opts.client === 'agy' || isApp;
+  const name = isApp ? 'antigravity' : isAgy ? 'agy' : 'claude';
   const env = opts.env ?? process.env;
   const nativeArgs = rawArgs[0] === '--' ? rawArgs.slice(1) : rawArgs;
-  const tunnel = tunnelOptionsFromEnv(env);
+  // Desktop services use additional Google APIs. Keep unverified hosts from
+  // becoming raw tunnels, including with older gateways that do not list them.
+  const tunnel = tunnelOptionsFromEnv(isApp && env['CCDIST_TUNNEL_POLICY'] === undefined ? { ...env, CCDIST_TUNNEL_POLICY: 'deny' } : env);
 
   paths.ensureBase();
   const session = ControlSession.load(paths);
@@ -85,17 +89,17 @@ export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptio
   let runSessionId: string | null = null;
   let settings: { path: string; initial: Record<string, unknown>; save: typeof saveClaudeSettings } | null = null;
   try {
-    const nativePath = (isAgy ? resolveAgyExecutable : resolveClaudeExecutable)(env);
+    const nativePath = (isApp ? resolveAgyAppExecutable : isAgy ? resolveAgyExecutable : resolveClaudeExecutable)(env);
     try {
       await opensslVersion();
     } catch (e) {
       throw storageError('the system `openssl` command is required to issue local certificates', e);
     }
-    const version = await probeVersion(paths, nativePath, env, isAgy);
+    const version = isApp ? agyAppVersion(nativePath) : await probeVersion(paths, nativePath, env, isAgy);
     const compat = isAgy ? session.config.client_config.compatible_agy_versions : session.config.client_config.compatible_claude_code_versions;
     if (isAgy && !compat) throw networkError('this gateway does not advertise Antigravity support');
-    if (!(isAgy ? SUPPORTED_AGY_VERSIONS : SUPPORTED_CLAUDE_VERSIONS).includes(version)) throw networkError(`${name} ${version} is not supported by this ccdist build (adapter ${isAgy ? '1.5.27' : ADAPTER_VERSION})`);
-    if (compat && compat.length > 0 && !compat.includes(version)) throw networkError(`${name} ${version} is not in the server's compatible versions (${compat.join(', ')})`);
+    if (!isApp && !(isAgy ? SUPPORTED_AGY_VERSIONS : SUPPORTED_CLAUDE_VERSIONS).includes(version)) throw networkError(`${name} ${version} is not supported by this ccdist build (adapter ${isAgy ? '1.5.27' : ADAPTER_VERSION})`);
+    if (!isApp && compat && compat.length > 0 && !compat.includes(version)) throw networkError(`${name} ${version} is not in the server's compatible versions (${compat.join(', ')})`);
 
     for (const p of isAgy ? [] : outsideConfigDirCredentialSources(env, homedir())) {
       if (existsSync(p)) log.warn(`${p} exists; claude ${version} reads it outside the isolated config dir and it may override the ccdist login`);
@@ -114,16 +118,17 @@ export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptio
     let owner = newOwner(run.run_id, run.session_id);
     writeOwner(paths, owner);
     const initial = (isAgy ? loadAgySettings : loadClaudeSettings)(paths);
-    const files = isAgy ? writeIsolatedAgyLogin(paths.runAgyHome(run.run_id), run, Date.now(), initial) : writeIsolatedLogin(paths.runClaudeDir(run.run_id), run, inst.machine_id, Date.now(), initial);
-    settings = { path: files.settingsPath, initial, save: isAgy ? saveAgySettings : saveClaudeSettings };
+    const files = isApp ? writeIsolatedAgyAppLogin(paths.runAgyHome(run.run_id), run) : isAgy ? writeIsolatedAgyLogin(paths.runAgyHome(run.run_id), run, Date.now(), initial) : writeIsolatedLogin(paths.runClaudeDir(run.run_id), run, inst.machine_id, Date.now(), initial);
+    if (!isApp) settings = { path: files.settingsPath, initial, save: isAgy ? saveAgySettings : saveClaudeSettings };
 
     const token = newProxyToken();
     registerSecret(token);
     const trust = trustFromState(paths, session.config);
+    const managedHosts = isApp ? [...new Set([...run.client_config.managed_hosts, 'aicode.googleapis.com', 'generativelanguage.googleapis.com'])] : run.client_config.managed_hosts;
     proxy = await startLoopbackProxy({
       token,
-      managedHosts: run.client_config.managed_hosts,
-      issuer: new LeafIssuer({ ca, workDir: paths.runCertWork(run.run_id), allowedHosts: run.client_config.managed_hosts }),
+      managedHosts,
+      issuer: new LeafIssuer({ ca, workDir: paths.runCertWork(run.run_id), allowedHosts: managedHosts }),
       gateway: { baseUrl: trust.serverUrl, agent: createServerAgent(trust), runId: run.run_id, contextVersion: run.context_version, runBearer: new RunBearer(run.access_token) },
       tunnel,
     });
@@ -132,6 +137,9 @@ export async function runCommand(paths: Paths, rawArgs: string[], opts: RunOptio
     log.debug(`run ${run.run_id}: proxy on 127.0.0.1:${proxy.port}, ${name} ${version} at ${nativePath}`);
 
     const childEnv = (isAgy ? buildAgyChildEnv : buildChildEnv)(env, { proxyUrl: proxy.url, caCertPath: ca.certPath, bundlePath: ca.bundlePath, configDir: files.configDir });
+    // Prevent the desktop language service from discovering the caller's
+    // session keyring through D-Bus autolaunch when no bus address is set.
+    if (isApp) childEnv['DBUS_SESSION_BUS_ADDRESS'] = 'disabled:';
     const launched = launchNative({
       name,
       path: nativePath,

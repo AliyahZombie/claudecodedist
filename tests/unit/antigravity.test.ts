@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { AntigravityUsageAccumulator, DEFAULT_AGY_CAPABILITIES, redactString, SseUsageTap, type RunSessionResponse } from '@ccdist/shared';
-import { buildAgyChildEnv, sanitizeAgySettings, writeIsolatedAgyLogin } from '@ccdist/client';
+import { agyAppVersion, buildAgyChildEnv, sanitizeAgySettings, writeIsolatedAgyAppLogin, writeIsolatedAgyLogin } from '@ccdist/client';
 import { constrainAntigravityModels, inspectAntigravityBody, parseSecretInput } from '@ccdist/server';
 import { agyRequestBody, agyResponse, AGY_TEST_TOTAL } from '../helpers/antigravity.js';
 
@@ -60,6 +60,28 @@ describe('Antigravity token accounting', () => {
 });
 
 describe('Antigravity request and isolation adapter', () => {
+  it('checks desktop metadata without launching it and writes the desktop login privately', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ccdist-agy-app-'));
+    try {
+      mkdirSync(join(root, 'resources'));
+      const pkg = Buffer.from(JSON.stringify({ name: 'antigravity', version: '2.39.0' }));
+      const headerJson = Buffer.from(JSON.stringify({ files: { 'package.json': { size: pkg.length, offset: '0' } } }));
+      const headerSize = 8 + ((headerJson.length + 3) & ~3);
+      const archive = Buffer.alloc(8 + headerSize + pkg.length);
+      archive.writeUInt32LE(4, 0); archive.writeUInt32LE(headerSize, 4); archive.writeUInt32LE(headerSize - 4, 8); archive.writeUInt32LE(headerJson.length, 12);
+      headerJson.copy(archive, 16); pkg.copy(archive, 8 + headerSize);
+      writeFileSync(join(root, 'resources', 'app.asar'), archive);
+      writeFileSync(join(root, 'antigravity'), '');
+      assert.equal(agyAppVersion(join(root, 'antigravity')), '2.39.0');
+      const run = { access_token: 'ccd_acc_'+'a'.repeat(43), refresh_token: 'ccd_ref_'+'r'.repeat(43), expires_in: 900, session_expires_at: new Date(Date.now()+3600e3).toISOString(), account_context: { provider: 'antigravity', auth_type: 'oauth', email_address: null, capabilities: DEFAULT_AGY_CAPABILITIES } } as RunSessionResponse;
+      const home = join(root, 'home'); writeIsolatedAgyAppLogin(home, run);
+      const path = join(home, '.gemini', 'jetski-standalone-oauth-token');
+      const token = JSON.parse(readFileSync(path, 'utf8'));
+      assert.equal(token.token.access_token, run.access_token); assert.equal(token.token.refresh_token, run.refresh_token); assert.equal(statSync(path).mode & 0o777, 0o600);
+      archive.fill(0, 0, 16); writeFileSync(join(root, 'resources', 'app.asar'), archive);
+      assert.throws(() => agyAppVersion(join(root, 'antigravity')), /cannot verify/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   it('advertises the gateway output ceiling without changing model identity or feature attributes', () => {
     const catalog = { models: { large: { maxOutputTokens: 262144, displayName: 'Original', supportsThinking: true }, small: { maxOutputTokens: 8192 } }, defaultAgentModelId: 'large' };
     const constrained = JSON.parse(constrainAntigravityModels(gzipSync(Buffer.from(JSON.stringify(catalog))), 'gzip', 128000, 10000).toString());

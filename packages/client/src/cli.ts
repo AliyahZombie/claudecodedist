@@ -21,6 +21,7 @@ Usage:
   ccdist install <bundle.zip> [--delete-bundle]
   ccdist run [--] [<claude args...>]
   ccdist run-agy [--] [<agy args...>]
+  ccdist run-agy-app [--] [<app args...>]
   ccdist status [--json]
   ccdist usage [--from <ISO8601>] [--to <ISO8601>] [--by-model] [--json]
   ccdist logout [--purge-ca]
@@ -29,6 +30,7 @@ Environment:
   CCDIST_HOME              state directory (default ~/.ccdist)
   CCDIST_CLAUDE_PATH       absolute path of the claude executable (default: PATH lookup)
   CCDIST_AGY_PATH          absolute path of the agy executable (default: PATH lookup)
+  CCDIST_AGY_APP_PATH      absolute path of the Antigravity App executable (default: PATH lookup)
   CCDIST_LOG               error | warn | info | debug (stderr only)
   CCDIST_TUNNEL_POLICY     public (default) | deny  — raw tunnels to non-managed hosts
   CCDIST_TUNNEL_ALLOW      comma list of hosts/IPs allowed even if private (admin opt-in)
@@ -61,12 +63,13 @@ export async function main(argv: string[], out: Out = stdio, env: NodeJS.Process
       case 'install':
         return await installCommand(paths, rest, out);
       case 'run':
-      case 'run-agy': {
+      case 'run-agy':
+      case 'run-agy-app': {
         if (rest.length === 1 && (rest[0] === '--help' || rest[0] === '-h')) {
-          out.stdout(cmd === 'run-agy' ? 'Usage: ccdist run-agy [--] [<agy args...>]\n\nAll arguments are passed unchanged to Antigravity. Use ccdist run-agy -- --help for native help.\nPermissions and supported preferences persist in CCDIST_HOME/agy-settings.json.\n' : 'Usage: ccdist run [--] [<claude args...>]\n\nAll arguments are passed unchanged to Claude Code. Use ccdist run -- --help for Claude help.\nPermissions and other supported user preferences persist in CCDIST_HOME/claude-settings.json.\n');
+          out.stdout(cmd === 'run-agy-app' ? 'Usage: ccdist run-agy-app [--] [<app args...>]\n\nLaunch Antigravity App 2.39.0 in an isolated session.\n' : cmd === 'run-agy' ? 'Usage: ccdist run-agy [--] [<agy args...>]\n\nAll arguments are passed unchanged to Antigravity. Use ccdist run-agy -- --help for native help.\nPermissions and supported preferences persist in CCDIST_HOME/agy-settings.json.\n' : 'Usage: ccdist run [--] [<claude args...>]\n\nAll arguments are passed unchanged to Claude Code. Use ccdist run -- --help for Claude help.\nPermissions and other supported user preferences persist in CCDIST_HOME/claude-settings.json.\n');
           return EXIT.ok;
         }
-        const r = await runCommand(paths, rest, { env, client: cmd === 'run-agy' ? 'agy' : 'claude' });
+        const r = await runCommand(paths, rest, { env, client: cmd === 'run-agy-app' ? 'agy-app' : cmd === 'run-agy' ? 'agy' : 'claude' });
         if (r.signal) {
           reraise(r.signal);
           return null;

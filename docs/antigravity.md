@@ -51,6 +51,20 @@ ccdist usage --by-model
 
 模型名以上游原生 `models` 返回结果为准。`run-agy` 后的参数原样交给 `agy`，开头可选的 `--` 被移除；只有单独的 `run-agy -h` / `--help` 显示启动器帮助。退出码、信号和终端由共用启动流程处理。`CCDIST_AGY_PATH` 覆盖可执行文件路径。客户端和服务端都限制已验证版本；日常经启动器运行时关闭原生自更新，直接运行 `agy update` 仍可由用户更新原版程序。
 
+## 桌面 App
+
+支持 Linux x64 的官方 Antigravity App 2.39.0。先自行安装或解压官方 App，并使用已有的 `ccdist login` 或 `ccdist install` 配置网关登录，然后运行：
+
+```bash
+CCDIST_AGY_APP_PATH=/absolute/path/to/Antigravity-x64/antigravity ccdist run-agy-app
+```
+
+也可将 `antigravity` 可执行文件放在 `PATH` 中。启动器读取 App 的 `resources/app.asar` 版本元数据；其他版本会被拒绝。`run-agy-app --` 后的参数传给 App。保持启动器运行直到退出 App；退出后撤销本次会话并删除隔离数据。App 的设置、对话历史和首次使用引导目前不跨运行保存。CLI 的 `agy-settings.json` 不用于桌面 App。
+
+桌面语言服务读取独立的 `.gemini/jetski-standalone-oauth-token`，启动器在私有 HOME 中写入本次 run 的令牌，真实 Google 凭据仍只在服务端。默认禁止非受控主机的原始代理隧道；需要外部网络功能时可明确设置 `CCDIST_TUNNEL_POLICY=public` 或使用 `CCDIST_TUNNEL_ALLOW`。桌面使用的 `aicode.googleapis.com` 和 `generativelanguage.googleapis.com` 也由代理拦截，未知路径不会直通；尚未适配的功能可能不可用。桌面启动时的 `www.googleapis.com/oauth2/v3/tokeninfo` 目前返回 404，基础登录、模型目录和对话不依赖它。桌面 `buildWithGooglePlugins` 请求也尚未适配，因此相关插件功能可能不可用。
+
+已在虚拟显示器中用官方 App 和模拟网关完成登录、模型目录及界面问答；实测两次生成请求进入原有计量路径。另用服务端托管的真实 Google 账号启动 App，产生两条 completed/final 账本记录。运行期间的 App 子进程继承隔离 HOME 和代理，退出时清理 run。上面的验证使用测试环境作为 root，故仅在测试命令中传入了 Electron 的 `--no-sandbox`；普通用户无需该参数。
+
 创建 run 时发送 `{ "client": "agy" }`，仅从该用户绑定的 Google 账号中选择并固定本次账号。`ccdist run` 发送 `client=claude`，只选择 Anthropic 账号。账号池可以同时绑定两种提供方；新老网关的默认上下文仍按 Anthropic 解释。
 
 每次运行创建 `CCDIST_HOME/runs/<run-id>/agy-home/`。只有子进程的 HOME 和 XDG 目录指向此私有树；调用者的环境不变。原生文件登录里写入的是本 run 的 `ccd_acc_*` / `ccd_ref_*`，并强制文件存储，隔离系统 keyring。继承的 `AGY_*`、`ANTIGRAVITY_*`、Google/ADC/Gemini 密钥、外部模型网关和代理覆盖被清除，再设置本次回环代理与 CA。原生访问 `oauth2.googleapis.com/token` 时，网关本地轮换 run 令牌；不会把这个刷新请求送给 Google。隔离目录初始化本地外观引导状态，避免每次 run 都重新选择配色；Google 服务端的真实资格检查仍正常执行。
