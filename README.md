@@ -4,7 +4,7 @@
 
 ClaudeCodeDist（`ccdist`）让多个用户通过一个自托管网关，使用**未经修改的原版 Claude Code CLI**，共享由管理员托管的上游账号。系统按用户精确统计 token 用量。用户只持有网关签发的短期令牌；上游 OAuth / API Key 只以加密形式保存在服务端，绝不下发到客户端。
 
-同时支持 **Antigravity CLI (`agy`) 1.5.27 的 Google 个人登录账号共享**：使用 `ccdist run-agy`，沿用隔离运行、服务端凭据托管、流式透传和分用户计量。Google 与 Anthropic 账号分别调度，凭据不会跨提供方注入。配置及实测协议见 [Antigravity 接入](docs/antigravity.md)。
+同时支持 **Antigravity CLI (`agy`) 1.5.27 和 Desktop 2.39.0 的 Google 个人登录账号共享**，客户端支持 Linux、macOS 和 Windows。CLI 使用 `ccdist run-agy`，Desktop 使用 `ccdist run-agy-app`；运行态和账号隔离、服务端凭据托管、流式透传并按用户计量。Windows 客户端需要 OpenSSL 3 并通过 `CCDIST_OPENSSL` 指定其绝对路径。Google 与 Anthropic 账号分别调度，凭据不会跨提供方注入。配置及实测协议见 [Antigravity 接入](docs/antigravity.md)。
 
 - 零运行时第三方依赖：仅用 Node.js 24 标准库（`node:sqlite`、`node:https`、`node:crypto` …）和系统 OpenSSL 3.0
 - 原版 CLI 不修改、不注入。`ccdist run` 为其准备隔离的配置目录与登录态，并通过回环 HTTPS 代理把受管请求转交给网关
@@ -64,7 +64,7 @@ docs/           架构与协议研究
 | OpenSSL | 3.0.x（客户端签发本地 CA / 叶子证书，`openssl` 在 PATH 中或由 `CCDIST_OPENSSL` 指定） |
 | Claude Code | `2.1.337`（客户端适配器所验证的版本；其他版本会被 `ccdist run` 拒绝） |
 | Antigravity（可选） | `1.5.27`，Google 个人登录；使用 `ccdist run-agy` |
-| 操作系统 | Linux / macOS（服务端推荐部署在 TLS 反向代理之后，或直接配置证书） |
+| 操作系统 | 客户端：Linux / macOS / Windows；服务端推荐 Linux（部署在 TLS 反向代理之后，或直接配置证书） |
 
 ## 快速上手
 

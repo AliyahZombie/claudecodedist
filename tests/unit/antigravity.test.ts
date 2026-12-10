@@ -77,7 +77,7 @@ describe('Antigravity request and isolation adapter', () => {
       const home = join(root, 'home'); writeIsolatedAgyAppLogin(home, run);
       const path = join(home, '.gemini', 'jetski-standalone-oauth-token');
       const token = JSON.parse(readFileSync(path, 'utf8'));
-      assert.equal(token.token.access_token, run.access_token); assert.equal(token.token.refresh_token, run.refresh_token); assert.equal(statSync(path).mode & 0o777, 0o600);
+      assert.equal(token.token.access_token, run.access_token); assert.equal(token.token.refresh_token, run.refresh_token); if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600);
       archive.fill(0, 0, 16); writeFileSync(join(root, 'resources', 'app.asar'), archive);
       assert.throws(() => agyAppVersion(join(root, 'antigravity')), /cannot verify/);
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -100,7 +100,9 @@ describe('Antigravity request and isolation adapter', () => {
     const parent = { HOME: '/real', PATH: '/usr/bin', TERM: 'xterm', GEMINI_API_KEY: 'secret', GOOGLE_APPLICATION_CREDENTIALS: '/real/adc', AGY_LLM_GATEWAY_URL: 'https://external', ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:1', DBUS_SESSION_BUS_ADDRESS: 'real-dbus', ALL_PROXY: 'external', HTTPS_PROXY: 'external', CCDIST_HOME: '/real' };
     const env = buildAgyChildEnv(parent, { configDir: '/isolated', proxyUrl: 'http://127.0.0.1:1234', caCertPath: '/ca', bundlePath: '/bundle' });
     for (const key of ['GEMINI_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS', 'AGY_LLM_GATEWAY_URL', 'ANTIGRAVITY_LS_ADDRESS', 'DBUS_SESSION_BUS_ADDRESS', 'ALL_PROXY', 'CCDIST_HOME']) assert.equal(env[key], undefined, key);
-    assert.equal(env['HOME'], '/isolated'); assert.equal(env['XDG_CONFIG_HOME'], '/isolated/.config'); assert.equal(env['HTTPS_PROXY'], 'http://127.0.0.1:1234');
+    const isolated = process.platform === 'win32' ? '\\isolated' : '/isolated';
+    assert.equal(env['HOME'], isolated); assert.equal(env['XDG_CONFIG_HOME'], join(isolated, '.config')); assert.equal(env['HTTPS_PROXY'], 'http://127.0.0.1:1234');
+    if (process.platform === 'win32') { assert.equal(env['USERPROFILE'], isolated); assert.equal(env['APPDATA'], join(isolated, 'AppData', 'Roaming')); assert.equal(env['LOCALAPPDATA'], join(isolated, 'AppData', 'Local')); }
     assert.equal(env['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], 'true'); assert.equal(parent.HOME, '/real');
   });
   it('writes only service-owned tokens in the native consumer envelope, with private permissions', () => {
@@ -112,7 +114,7 @@ describe('Antigravity request and isolation adapter', () => {
       const stored = JSON.parse(readFileSync(files.tokenPath, 'utf8'));
       assert.equal(stored.auth_method, 'consumer'); assert.equal(stored.token.access_token, run.access_token); assert.equal(stored.token.refresh_token, run.refresh_token);
       assert.equal(Date.parse(stored.token.expiry), now+900e3);
-      assert.equal(statSync(files.tokenPath).mode & 0o777, 0o600); assert.equal(statSync(files.configDir).mode & 0o777, 0o700);
+      if (process.platform !== 'win32') { assert.equal(statSync(files.tokenPath).mode & 0o777, 0o600); assert.equal(statSync(files.configDir).mode & 0o777, 0o700); }
       assert.deepEqual(JSON.parse(readFileSync(files.settingsPath, 'utf8')), { model: 'test' });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });

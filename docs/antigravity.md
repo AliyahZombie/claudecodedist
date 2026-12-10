@@ -53,13 +53,15 @@ ccdist usage --by-model
 
 ## 桌面 App
 
-支持 Linux x64 的官方 Antigravity App 2.39.0。先自行安装或解压官方 App，并使用已有的 `ccdist login` 或 `ccdist install` 配置网关登录，然后运行：
+支持 Linux x64 与 Windows x64 的官方 Antigravity App 2.39.0。先自行安装 App，并使用已有的 `ccdist login` 或 `ccdist install` 配置网关登录，然后运行：
 
 ```bash
 CCDIST_AGY_APP_PATH=/absolute/path/to/Antigravity-x64/antigravity ccdist run-agy-app
 ```
 
 也可将 `antigravity` 可执行文件放在 `PATH` 中。启动器读取 App 的 `resources/app.asar` 版本元数据；其他版本会被拒绝。`run-agy-app --` 后的参数传给 App。保持启动器运行直到退出 App；退出后撤销本次会话并删除隔离数据。App 的设置、对话历史和首次使用引导目前不跨运行保存。CLI 的 `agy-settings.json` 不用于桌面 App。
+
+Windows 会自动查找 `antigravity.exe` 和 `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`。CLI 会自动查找 `%LOCALAPPDATA%\agy\bin\agy.exe` 或 `PATH` 上的 `agy.exe`；也可设置 `CCDIST_AGY_PATH` 或 `CCDIST_AGY_APP_PATH`。Windows 隔离登录使用本次 run 专属的 `USERPROFILE`、`APPDATA`、`LOCALAPPDATA` 和临时目录，网关状态根目录限制为当前 Windows 用户与 SYSTEM 可访问。系统 ACL 是文件保密边界，Windows 不使用 POSIX 文件模式位。Windows 本机未随附 OpenSSL 时，安装 OpenSSL 3 并设置 `$env:CCDIST_OPENSSL = 'C:\path\to\openssl.exe'`，然后运行 `ccdist run-agy` 或 `ccdist run-agy-app`。
 
 桌面语言服务读取独立的 `.gemini/jetski-standalone-oauth-token`，启动器在私有 HOME 中写入本次 run 的令牌，真实 Google 凭据仍只在服务端。默认禁止非受控主机的原始代理隧道；需要外部网络功能时可明确设置 `CCDIST_TUNNEL_POLICY=public` 或使用 `CCDIST_TUNNEL_ALLOW`。桌面使用的 `aicode.googleapis.com` 和 `generativelanguage.googleapis.com` 也由代理拦截，未知路径不会直通；尚未适配的功能可能不可用。`www.googleapis.com/oauth2/v3/tokeninfo`、`buildWithGooglePlugins` 及 aicode 配置/扩展搜索采用精确路由转发；tokeninfo 只允许查询当前 run，服务端将查询令牌替换为固定账号的 Google access token。
 
@@ -121,6 +123,15 @@ Google SSE 的 `data:` 是 `{ "response": { "candidates": [...], "usageMetadata"
 1.5.27 的原生 JSON 显示总量不含缓存命中。在合成验收数据中，上游 prompt=100（含 cache=20）、candidates=5、thoughts=7、total=112；原生 CLI 显示 input=80、output=12、thinking=7、cache_read=20、total=92。网关按既有统一口径记为 **112**，既不丢弃缓存 token，也不再次累加 thinking。
 
 验证命令：
+
+```powershell
+ccdist install C:\path\to\bundle.zip
+$env:CCDIST_OPENSSL = 'C:\Program Files\OpenSSL-Win64\bin\openssl.exe'
+ccdist run-agy -p "reply ok"
+ccdist run-agy-app
+```
+
+Linux / macOS:
 
 ```bash
 npm run build

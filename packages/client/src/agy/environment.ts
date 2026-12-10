@@ -10,10 +10,17 @@ export function buildAgyChildEnv(parent: NodeJS.ProcessEnv, input: ChildEnvInput
   for (const [key, value] of Object.entries(parent)) {
     if (value !== undefined && !drop.has(key) && !prefixes.some((prefix) => key.startsWith(prefix))) env[key] = value;
   }
-  env['HOME'] = input.configDir;
-  env['XDG_CONFIG_HOME'] = join(input.configDir, '.config');
-  env['XDG_DATA_HOME'] = join(input.configDir, '.local', 'share');
-  env['XDG_CACHE_HOME'] = join(input.configDir, '.cache');
+  const childHome = process.platform === 'win32' ? input.configDir.replaceAll('/', '\\') : input.configDir;
+  env['HOME'] = childHome;
+  if (process.platform === 'win32') {
+    env['USERPROFILE'] = childHome;
+    env['APPDATA'] = join(childHome, 'AppData', 'Roaming');
+    env['LOCALAPPDATA'] = join(childHome, 'AppData', 'Local');
+    env['TEMP'] = env['TMP'] = join(childHome, 'AppData', 'Local', 'Temp');
+  }
+  env['XDG_CONFIG_HOME'] = join(childHome, '.config');
+  env['XDG_DATA_HOME'] = join(childHome, '.local', 'share');
+  env['XDG_CACHE_HOME'] = join(childHome, '.cache');
   for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) env[key] = input.proxyUrl;
   env['NO_PROXY'] = env['no_proxy'] = NO_PROXY_VALUE;
   env['SSL_CERT_FILE'] = input.bundlePath;

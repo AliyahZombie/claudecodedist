@@ -19,6 +19,7 @@ import { lstatSync, mkdirSync, chmodSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { storageError } from '../errors.js';
+import { execFileSync } from 'node:child_process';
 
 export const DIR_MODE = 0o700;
 export const FILE_MODE = 0o600;
@@ -69,7 +70,7 @@ export function ensurePrivateDir(path: string, opts: { createParents?: boolean }
     st = lstatSync(path);
   }
   checkOwnedDir(path, st);
-  if ((st.mode & 0o777) !== DIR_MODE) {
+  if (process.platform !== 'win32' && (st.mode & 0o777) !== DIR_MODE) {
     try {
       chmodSync(path, DIR_MODE);
     } catch (e) {
@@ -88,7 +89,7 @@ export function checkPrivateDirIfExists(path: string): boolean {
     throw storageError(`cannot stat ${path}`, e);
   }
   checkOwnedDir(path, st);
-  if ((st.mode & 0o077) !== 0) throw storageError(`state directory permissions are too open: ${path}`);
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) throw storageError(`state directory permissions are too open: ${path}`);
   return true;
 }
 
@@ -158,6 +159,14 @@ export class Paths {
   ensureBase(): void {
     applyUmask();
     ensurePrivateDir(this.home, { createParents: true });
+    if (process.platform === 'win32') {
+      try {
+        const identity = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
+        const sid = /S-1-\d+(?:-\d+)+/i.exec(identity)?.[0];
+        if (!sid) throw new Error('cannot determine current user SID');
+        execFileSync('icacls.exe', [this.home, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '/grant:r', '*S-1-5-18:(OI)(CI)F'], { stdio: 'ignore', windowsHide: true });
+      } catch (e) { throw storageError('cannot restrict Windows state directory ACL', e); }
+    }
     ensurePrivateDir(this.locksDir);
     ensurePrivateDir(this.runsDir);
   }

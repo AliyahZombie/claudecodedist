@@ -65,11 +65,17 @@ export function resolveNativeExecutable(name: 'claude' | 'agy' | 'antigravity', 
   }
   for (const dir of (env['PATH'] ?? '').split(delimiter)) {
     if (!dir || !isAbsolute(dir)) continue; // relative PATH entries are ignored
-    const cand = join(dir, name);
-    if (!isExecutableFile(cand)) continue;
-    const r = safeRealpath(cand);
-    if (!r || self.has(r)) continue;
-    return cand;
+    for (const candidate of process.platform === 'win32' && !name.endsWith('.exe') ? [`${name}.exe`, name] : [name]) {
+      const cand = join(dir, candidate);
+      if (!isExecutableFile(cand)) continue;
+      const r = safeRealpath(cand);
+      if (!r || self.has(r)) continue;
+      return cand;
+    }
+  }
+  if (process.platform === 'win32' && name === 'antigravity' && env['LOCALAPPDATA']) {
+    const installed = join(env['LOCALAPPDATA'], 'Programs', 'Antigravity', 'Antigravity.exe');
+    if (isExecutableFile(installed) && !self.has(safeRealpath(installed) ?? '')) return installed;
   }
   throw networkError(`could not find the \`${name}\` executable on PATH (set ${key})`);
 }

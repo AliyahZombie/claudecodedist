@@ -15,7 +15,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, createPrivateKey, randomBytes, X509Certificate } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import tls from 'node:tls';
 import { isValidTargetHost } from '@ccdist/shared';
 import { storageError } from '../errors.js';
@@ -43,7 +43,7 @@ export const SYSTEM_BUNDLE_CANDIDATES = [
 ];
 
 export function opensslBin(env: NodeJS.ProcessEnv = process.env): string {
-  return env['CCDIST_OPENSSL'] && env['CCDIST_OPENSSL'].startsWith('/') ? env['CCDIST_OPENSSL'] : 'openssl';
+  return env['CCDIST_OPENSSL'] && isAbsolute(env['CCDIST_OPENSSL']) ? env['CCDIST_OPENSSL'] : 'openssl';
 }
 
 /** Run openssl without a shell; stdout/stderr are never logged (may name key paths only). */
@@ -59,7 +59,7 @@ export function runOpenssl(args: string[], opts: { cwd?: string; timeoutMs?: num
         windowsHide: true,
         maxBuffer: 1024 * 1024,
         // deterministic: never pick up a user OPENSSL_CONF / engine / RANDFILE
-        env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', LANG: 'C' },
+        env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', LANG: 'C', ...(process.platform === 'win32' ? { SystemRoot: process.env['SystemRoot'], ComSpec: process.env['ComSpec'], TEMP: process.env['TEMP'], TMP: process.env['TMP'] } : {}) },
       },
       (err, stdout, stderr) => {
         if (err) {
@@ -163,7 +163,7 @@ export function inheritedExtraRootsPem(env: NodeJS.ProcessEnv): string[] {
   const out: string[] = [];
   for (const name of ['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE']) {
     const p = env[name];
-    if (!p || !p.startsWith('/')) continue;
+    if (!p || !isAbsolute(p)) continue;
     try {
       const s = readFileSync(p, 'utf8');
       if (s.length > 4 * 1024 * 1024) continue;

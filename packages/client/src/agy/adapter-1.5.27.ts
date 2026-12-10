@@ -24,6 +24,7 @@ export function writeIsolatedAgyLogin(home: string, run: RunSessionResponse, now
   if (run.account_context.provider !== 'antigravity' || run.account_context.auth_type !== 'oauth') throw networkError('agy requires an Antigravity Google OAuth account');
   ensurePrivateDir(home);
   for (const relative of ['.gemini', '.gemini/antigravity-cli', '.gemini/antigravity-cli/cache', '.gemini/config', '.config', '.config/antigravity', '.cache', '.local', '.local/share']) ensurePrivateDir(join(home, relative));
+  if (process.platform === 'win32') for (const relative of ['AppData', 'AppData/Roaming', 'AppData/Local', 'AppData/Local/Temp']) ensurePrivateDir(join(home, relative));
   const app = join(home, '.gemini', 'antigravity-cli');
   const tokenPath = join(app, 'antigravity-oauth-token');
   writeJsonAtomic(tokenPath, {
