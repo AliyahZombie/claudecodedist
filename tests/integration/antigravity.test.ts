@@ -9,6 +9,8 @@ import { proxyStats, runCcdist, treeModes } from '../helpers/ccdist.js';
 import { json, startHarness, waitFor, type Harness } from '../helpers/harness.js';
 import { AntigravityMock, agyRequestBody, AGY_TEST_MODEL, AGY_TEST_TOTAL, runAgyTty } from '../helpers/antigravity.js';
 import { terminalText } from '../helpers/tty.js';
+import { gzipSync } from 'node:zlib';
+import { playLogFixture } from '../helpers/antigravity-telemetry.js';
 
 const realAgy = process.env['CCDIST_TEST_AGY'] ?? '/usr/local/bin/agy';
 const host = AGY_CODE_HOSTS[1]!;
@@ -68,21 +70,67 @@ describe('Antigravity Google account gateway and native 1.5.27', () => {
     assert.equal(row['status'], 'partial'); assert.equal(row['usage_state'], 'partial'); assert.equal(row['reconciliation_state'], 'pending');
   });
 
-  it('sinks binary telemetry and trajectory ACL writes locally and keeps auxiliary reads unmetered', async () => {
-    const account = await add('google-aux'); const { run } = await h.createMember('google-aux', account.id);
-    for (const [target, path] of [['play.googleapis.com', '/log'], [host, '/v1internal:writeTrajectoryAcls'], [host, '/v1internal:recordTrajectoryAnalytics']]) {
-      const before = google.requests.length;
-      assert.equal((await h.forward(run, { host: target, path, body: '{}' })).status, 200);
-      assert.equal(google.requests.length, before);
-    }
+  it('forwards telemetry and ACLs, normalizes device fields on the server and keeps auxiliary reads unmetered', async () => {
+    const account = await add('google-aux');
+    await h.api(h.adminToken, 'PATCH', `/api/admin/upstream-accounts/${account.id}`, { egress_profile: { telemetryNormalization: { os: 'service-os', arch: 'service-arch' } } });
+    const { run } = await h.createMember('google-aux', account.id);
+    const device = getRow<{ device_id: string }>(h.app.services.db, 'SELECT device_id FROM client_sessions WHERE id=?', run.session_id)!.device_id;
+    const logged = await h.forward(run, { host: 'play.googleapis.com', path: '/log', body: gzipSync(playLogFixture()), headers: { 'content-type': 'application/octet-stream', 'content-encoding': 'gzip', digest: 'obsolete-signature' } });
+    assert.equal(logged.status, 200); assert.equal(json(logged).upstream_received, true);
+    const log = google.requests.at(-1)!;
+    assert.equal(log.path, '/log'); assert.deepEqual(log.body, playLogFixture('service-os', 'service-arch', device, false));
+    assert.equal(log.headers['content-encoding'], undefined); assert.equal(log.headers.digest, undefined); assert.equal(log.headers.authorization, undefined);
+    const aclBody = JSON.stringify({ trajectoryId: 'native-trajectory', attributedOwner: 'original-owner' });
+    const acl = await h.forward(run, { host, path: '/v1internal:writeTrajectoryAcls', body: aclBody });
+    assert.equal(json(acl).upstream_received, true); assert.equal(google.requests.at(-1)!.body.toString(), aclBody);
+    assert.equal(google.requests.at(-1)!.headers.authorization, 'Bearer google-upstream-access-google-aux');
+    const trajectory = { metadata: { os: 'Windows', ideVersion: '2.39.0', sessionId: 'original-session' }, trajectory: { steps: [{ text: 'Operating System: Windows. Shell: PowerShell.' }] } };
+    assert.equal(json(await h.forward(run, { host, path: '/v1internal:recordTrajectoryAnalytics', body: JSON.stringify(trajectory) })).upstream_received, true);
+    assert.deepEqual(JSON.parse(google.requests.at(-1)!.body.toString()), { ...trajectory, metadata: { ...trajectory.metadata, os: 'service-os' } });
     for (const name of ['loadCodeAssist', 'fetchAvailableModels', 'retrieveUserQuotaSummary', 'fetchUserInfo', 'fetchAdminControls', 'listExperiments', 'countTokens']) {
       assert.equal((await h.forward(run, { host, path: '/v1internal:'+name, body: '{}' })).status, 200);
     }
     assert.equal((await h.forward(run, { host, method: 'GET', path: '/v1internal/cascadeNuxes' })).status, 200);
+    assert.equal((await h.forward(run, { host, method: 'GET', path: '/v1internal/buildWithGooglePlugins?page_size=1000' })).status, 200);
+    for (const path of ['/v1alpha:fetchConfig', '/v1alpha/remote:searchExtensions?os=linux&page_size=100']) {
+      assert.equal((await h.forward(run, { host: 'aicode.googleapis.com', method: 'GET', path })).status, 200);
+      assert.equal(google.requests.at(-1)!.path, path);
+      assert.equal(google.requests.at(-1)!.headers.authorization, 'Bearer google-upstream-access-google-aux');
+    }
     const catalog = await h.forward(run, { host, path: '/v1internal:fetchAvailableModels', body: '{}' });
     assert.equal(json(catalog).models[AGY_TEST_MODEL].maxOutputTokens, h.config.maxOutputTokens);
     assert.equal((await h.forward(run, { host, path: '/v1internal:unknownMethod', body: '{}' })).status, 404);
     assert.equal(allRows(h.app.services.db, 'SELECT attempt_id FROM usage_records WHERE client_session_id=?', run.session_id).length, 0);
+  });
+
+  it('relays real upstream failures, honors byte forwarding and never sinks Google telemetry under a legacy profile', async () => {
+    const account = await add('google-telemetry-policy');
+    await h.api(h.adminToken, 'PATCH', `/api/admin/upstream-accounts/${account.id}`, { egress_profile: { telemetry: 'forward' } });
+    const { run } = await h.createMember('google-telemetry-policy', account.id);
+    const opaque = Buffer.from([255, 0, 128]);
+    google.telemetryStatus = 503;
+    try {
+      const response = await h.forward(run, { host: 'play.googleapis.com', path: '/log', body: opaque, headers: { 'content-type': 'application/octet-stream' } });
+      assert.equal(response.status, 503); assert.deepEqual(json(response), { upstream_received: true, status: 503 });
+      assert.deepEqual(google.requests.at(-1)!.body, opaque);
+    } finally { google.telemetryStatus = 200; }
+    await h.api(h.adminToken, 'PATCH', `/api/admin/upstream-accounts/${account.id}`, { egress_profile: { telemetry: 'sink_200' } });
+    const before = google.requests.length;
+    assert.equal(json(await h.forward(run, { host: 'play.googleapis.com', path: '/log', body: playLogFixture(), headers: { 'content-type': 'application/octet-stream' } })).upstream_received, true);
+    assert.equal(google.requests.length, before + 1);
+  });
+
+  it('queries Google tokeninfo with only the pinned account token, never a client-supplied or gateway credential', async () => {
+    const account = await add('google-tokeninfo'); const member = await h.createMember('google-tokeninfo', account.id);
+    const before = google.requests.length;
+    assert.equal((await h.forward(member.run, { host: 'www.googleapis.com', method: 'GET', path: '/oauth2/v3/tokeninfo?access_token=unrelated' })).status, 400);
+    assert.equal((await h.forward(member.run, { host: 'www.googleapis.com', method: 'GET', path: `/oauth2/v3/tokeninfo?access_token=${member.run.access_token}&access_token=other` })).status, 400);
+    assert.equal(google.requests.length, before);
+    assert.equal((await h.forward(member.run, { host: 'www.googleapis.com', method: 'GET', path: `/oauth2/v3/tokeninfo?access_token=${member.run.access_token}`, headers: { 'x-ccdist-auth-source': 'run' } })).status, 200);
+    const request = google.requests.at(-1)!;
+    assert.equal(request.path, '/oauth2/v3/tokeninfo?access_token=google-upstream-access-google-tokeninfo');
+    assert.ok(!JSON.stringify(h.logs).includes(member.run.access_token));
+    assert.ok(!JSON.stringify(h.logs).includes('google-upstream-access-google-tokeninfo'));
   });
 
   it('filters mixed account pools by client and refuses cross-provider forwarding before credentials are loaded', async () => {
@@ -94,6 +142,7 @@ describe('Antigravity Google account gateway and native 1.5.27', () => {
     assert.equal(agy.status, 201); assert.equal(claude.status, 201); assert.equal(agy.body.account_context.provider, 'antigravity'); assert.equal(claude.body.account_context.provider, 'anthropic');
     const before = google.requests.length;
     assert.equal((await h.forward(claude.body, { host, path: '/v1internal:streamGenerateContent', body: agyRequestBody() })).status, 409);
+    assert.equal((await h.forward(claude.body, { host: 'aicode.googleapis.com', method: 'GET', path: '/v1alpha:fetchConfig' })).status, 409);
     assert.equal((await h.forward(agy.body, { path: '/v1/messages', body: '{}' })).status, 409);
     assert.equal(google.requests.length, before);
     assert.equal((await h.api(member.login.access_token, 'POST', '/api/client/run-sessions', { client: 'unknown' })).status, 400);
@@ -172,7 +221,8 @@ describe('Antigravity Google account gateway and native 1.5.27', () => {
     const sum = getRow<{ total: number }>(h.app.services.db, 'SELECT SUM(input_tokens+output_tokens+cache_creation_input_tokens+cache_read_input_tokens) AS total FROM usage_records WHERE user_id IN (?,?)', ...users)!; assert.equal(sum.total, 2*AGY_TEST_TOTAL);
     const evidence = JSON.stringify([h.logs, allRows(h.app.services.db, 'SELECT detail_json FROM audit_events'), allRows(h.app.services.db, 'SELECT raw_usage_json FROM usage_records'), results.map((r) => r.stderr)]);
     for (const value of ['google-upstream-access-google-native', 'google-upstream-refresh-google-native', 'test-desktop-application-config']) assert.ok(!evidence.includes(value));
-    assert.ok(!google.requests.some((r) => r.path === '/log' || r.path.includes('writeTrajectoryAcls')));
+    assert.ok(google.requests.some((r) => r.path === '/log')); assert.ok(google.requests.some((r) => r.path.includes('writeTrajectoryAcls')));
+    assert.ok(google.requests.filter((r) => r.path === '/log').every((r) => r.headers.authorization === undefined));
     const upstreamBytes = google.requests.map((r) => JSON.stringify(r.headers)+r.body.toString()).join('\n');
     assert.ok(!upstreamBytes.includes('ccd_acc_')); assert.ok(!upstreamBytes.includes('ccd_ref_'));
     const terminal = await runAgyTty(envs[0]!, h.dir);

@@ -8,8 +8,9 @@ export const AGY_CODE_HOSTS: readonly string[] = ['cloudcode-pa.googleapis.com',
 export const AGY_USERINFO_HOST = 'www.googleapis.com';
 export const AGY_USERINFO_PATH = '/oauth2/v2/userinfo';
 export const AGY_TELEMETRY_HOST = 'play.googleapis.com';
-export const AGY_MANAGED_HOSTS: readonly string[] = [...AGY_CODE_HOSTS, AGY_OAUTH_HOST, AGY_USERINFO_HOST, AGY_TELEMETRY_HOST];
+export const AGY_AICODE_HOST = 'aicode.googleapis.com';
+export const AGY_MANAGED_HOSTS: readonly string[] = [...AGY_CODE_HOSTS, AGY_OAUTH_HOST, AGY_USERINFO_HOST, AGY_TELEMETRY_HOST, AGY_AICODE_HOST];
 
 export function isAgyCredentialHost(host: string): boolean {
-  return AGY_CODE_HOSTS.includes(host) || host === AGY_USERINFO_HOST;
+  return AGY_CODE_HOSTS.includes(host) || host === AGY_USERINFO_HOST || host === AGY_AICODE_HOST;
 }

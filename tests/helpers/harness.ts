@@ -89,7 +89,7 @@ export interface Harness {
   createMember(username: string, accountId: string, extra?: Record<string, unknown>): Promise<{ user: any; login: LoginResponse; run: RunSessionResponse }>;
   login(bootstrapToken: string, installationId?: string): Promise<LoginResponse>;
   createRun(controlAccess: string): Promise<RunSessionResponse>;
-  forward(run: { access_token: string; run_id: string; context_version: number }, opts: { host?: string; method?: string; path?: string; body?: string; headers?: Record<string, string>; onFirstChunk?: RequestOptions['onFirstChunk'] }): Promise<HttpResult>;
+  forward(run: { access_token: string; run_id: string; context_version: number }, opts: { host?: string; method?: string; path?: string; body?: string | Buffer; headers?: Record<string, string>; onFirstChunk?: RequestOptions['onFirstChunk'] }): Promise<HttpResult>;
   /** graceful close, optional offline DB mutation (crash simulation), start again */
   restart(whileStopped?: () => void): Promise<void>;
   close(): Promise<void>;

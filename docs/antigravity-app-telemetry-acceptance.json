@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-10",
+  "app_version": "2.39.0",
+  "platform": "linux-x64",
+  "normalization_location": "server gateway only",
+  "isolated_native_app_with_test_upstream": {
+    "play_log_batches_forwarded": 6,
+    "inference_requests": 2,
+    "inference_bodies_match_client_bytes": true,
+    "configured_telemetry_device_os_and_arch_observed": true,
+    "native_app_version_preserved": true,
+    "main_request_linux_bash_instructions_preserved": true,
+    "acl_and_plugin_directory_forwarded": true,
+    "tokeninfo_substitutes_pinned_upstream_token": true,
+    "gateway_tokens_found_in_upstream_bodies": false
+  },
+  "real_google_consumer_account": {
+    "agent_reply_marker_verified": true,
+    "play_log_batches": 7,
+    "play_log_upstream_status": 200,
+    "trajectory_analytics_upstream_status": 200,
+    "trajectory_acl_upstream_status": 200,
+    "tokeninfo_upstream_status": 200,
+    "trajectory_metadata_contains_gateway_token": false,
+    "generation_records": [
+      { "status": "completed", "usage_state": "final", "input_tokens": 154, "output_tokens": 6, "cache_read_input_tokens": 0 },
+      { "status": "completed", "usage_state": "final", "input_tokens": 13169, "output_tokens": 37, "cache_read_input_tokens": 0 }
+    ],
+    "total_tokens": 13366
+  },
+  "real_google_auxiliary_followup_without_model_message": {
+    "fetch_config_upstream_status": 200,
+    "extension_search_requests": 12,
+    "extension_search_upstream_status": 200,
+    "play_log_batches": 3,
+    "play_log_upstream_status": 200,
+    "tokeninfo_upstream_status": 200
+  },
+  "limits": [
+    "macOS and Windows App releases were not run",
+    "Google server internals and any additional prompt construction are not observable",
+    "Unverified endpoints remain denied; no arbitrary Google forwarding was added"
+  ]
+}

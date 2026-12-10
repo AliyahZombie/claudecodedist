@@ -42,6 +42,7 @@ import { handleOAuthToken } from './oauth-token.js';
 import { mappedIdentity } from './profiles.js';
 import { matchRoute, type RouteMatch } from './routes.js';
 import { MAX_TELEMETRY_BYTES, normalizeTelemetryBody } from './telemetry.js';
+import { normalizeAntigravityTelemetry } from './antigravity-telemetry.js';
 import { constrainAntigravityModels, inspectAntigravityBody } from './antigravity.js';
 
 function singleHeader(req: IncomingMessage, name: string): string | undefined {
@@ -134,13 +135,9 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
   }
   const profile = s.upstream.profileOf(account);
 
-  if (route.kind === 'local') {
-    await readBody(req, MAX_TELEMETRY_BYTES);
-    sendJson(res, 200, {}, { [RESPONSE_HEADERS.requestId]: requestId });
-    return;
-  }
-
-  if (route.kind === 'telemetry' && profile.telemetry === 'sink_200') {
+  // Google telemetry always reaches upstream. Legacy sink policies must not
+  // fabricate successful Google responses; only device fields are normalized.
+  if (route.kind === 'telemetry' && route.provider !== 'antigravity' && profile.telemetry === 'sink_200') {
     await readBody(req, MAX_TELEMETRY_BYTES);
     sendJson(res, 200, {}, { [RESPONSE_HEADERS.requestId]: requestId });
     return;
@@ -159,12 +156,25 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
   }
   const isEvalPost = route.kind === 'auxiliary' && method === 'POST' && /^\/api\/eval\/sdk-[A-Za-z0-9_-]+$/.test(t.value.path);
   const normalizeTelemetry = route.kind === 'telemetry' && t.value.path === '/api/event_logging/v2/batch' && profile.telemetry === 'normalize';
+  const googleTelemetry = route.provider === 'antigravity' && route.kind === 'telemetry';
   // count_tokens carries the whole conversation, like a messages request
-  const bodyLimit = isMessages || isAgy || route.id === 'count_tokens' || route.id === 'agy_countTokens' ? s.config.maxMessagesBodyBytes : normalizeTelemetry || isEvalPost ? MAX_TELEMETRY_BYTES : s.config.maxRequestBodyBytes;
+  const bodyLimit = isMessages || isAgy || route.id === 'count_tokens' || route.id === 'agy_countTokens' ? s.config.maxMessagesBodyBytes : normalizeTelemetry || googleTelemetry || isEvalPost ? MAX_TELEMETRY_BYTES : s.config.maxRequestBodyBytes;
   let body = await readBody(req, bodyLimit);
 
   // anonymous auxiliary/telemetry calls (`mirror` policy) never load or refresh the account credential
-  const cred = needsUpstreamCredential(route.upstreamAuth, clientAuthenticated) ? await s.credentials.getValidCredential(account.id) : {};
+  const cred: { accessToken?: string; apiKey?: string } = needsUpstreamCredential(route.upstreamAuth, clientAuthenticated) ? await s.credentials.getValidCredential(account.id) : {};
+  let target = t.value.target;
+  if (route.id === 'agy_tokeninfo') {
+    const query = new URLSearchParams(t.value.query ?? '');
+    const token = query.getAll('access_token');
+    // This endpoint authenticates in its query rather than in the native header.
+    // Only inspect this run's token, never an arbitrary supplied credential.
+    if (token.length !== 1 || singleHeader(req, 'authorization') !== `Bearer ${token[0]}` || [...query.keys()].some((k) => k !== 'access_token')) {
+      throw new CcdError('bad_request', 'tokeninfo requires this run access token');
+    }
+    if (!cred.accessToken) throw new CcdError('account_unavailable', 'upstream OAuth credential is unavailable');
+    target = `${t.value.path}?${new URLSearchParams({ access_token: cred.accessToken })}`;
+  }
   const attemptId = uuid();
   const mapSession = (orig: string) => mappedIdentity(s.db, auth.session.id, 'session_id', orig, now);
   let insp: MessagesInspection | null = null;
@@ -198,6 +208,14 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
       mapSessionId: mapSession,
     });
     modified = true;
+  }
+  if (googleTelemetry && profile.telemetry !== 'forward') {
+    const normalized = normalizeAntigravityTelemetry(body, singleHeader(req, 'content-encoding'), route.host === 'play.googleapis.com' ? 'play_log' : 'trajectory', {
+      profile, deviceId: auth.session.device_id, userId: auth.user.id,
+      account: sessionAccountContext(auth.session), mapSessionId: mapSession,
+    });
+    modified = !normalized.equals(body);
+    body = normalized;
   }
 
   const origin = resolveOrigin(s.config, route.host);
@@ -251,7 +269,7 @@ async function forward(s: Services, req: IncomingMessage, res: ServerResponse, r
     route,
     origin,
     method,
-    target: t.value.target,
+    target,
     headers: hp.headers.flat(),
     body,
     recorder,

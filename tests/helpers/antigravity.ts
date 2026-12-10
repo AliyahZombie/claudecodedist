@@ -56,6 +56,7 @@ export class AntigravityMock {
   readonly server: http.Server;
   origin = '';
   refreshStatus = 200;
+  telemetryStatus = 200;
   partial = false;
   constructor() {
     this.server = http.createServer(async (req, res) => {
@@ -64,6 +65,10 @@ export class AntigravityMock {
       if (req.headers['content-encoding'] === 'gzip') body = gunzipSync(body);
       const path = req.url ?? '/';
       this.requests.push({ host: req.headers.host ?? '', path, method: req.method ?? 'GET', headers: req.headers, body });
+      if (path === '/log' || path.includes(':recordTrajectoryAnalytics') || path.includes(':writeTrajectoryAcls')) {
+        res.writeHead(this.telemetryStatus, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ upstream_received: true, status: this.telemetryStatus })); return;
+      }
       let response: unknown = {};
       if (path === '/token') {
         res.writeHead(this.refreshStatus, { 'content-type': 'application/json' });

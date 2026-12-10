@@ -61,7 +61,7 @@ CCDIST_AGY_APP_PATH=/absolute/path/to/Antigravity-x64/antigravity ccdist run-agy
 
 也可将 `antigravity` 可执行文件放在 `PATH` 中。启动器读取 App 的 `resources/app.asar` 版本元数据；其他版本会被拒绝。`run-agy-app --` 后的参数传给 App。保持启动器运行直到退出 App；退出后撤销本次会话并删除隔离数据。App 的设置、对话历史和首次使用引导目前不跨运行保存。CLI 的 `agy-settings.json` 不用于桌面 App。
 
-桌面语言服务读取独立的 `.gemini/jetski-standalone-oauth-token`，启动器在私有 HOME 中写入本次 run 的令牌，真实 Google 凭据仍只在服务端。默认禁止非受控主机的原始代理隧道；需要外部网络功能时可明确设置 `CCDIST_TUNNEL_POLICY=public` 或使用 `CCDIST_TUNNEL_ALLOW`。桌面使用的 `aicode.googleapis.com` 和 `generativelanguage.googleapis.com` 也由代理拦截，未知路径不会直通；尚未适配的功能可能不可用。桌面启动时的 `www.googleapis.com/oauth2/v3/tokeninfo` 目前返回 404，基础登录、模型目录和对话不依赖它。桌面 `buildWithGooglePlugins` 请求也尚未适配，因此相关插件功能可能不可用。
+桌面语言服务读取独立的 `.gemini/jetski-standalone-oauth-token`，启动器在私有 HOME 中写入本次 run 的令牌，真实 Google 凭据仍只在服务端。默认禁止非受控主机的原始代理隧道；需要外部网络功能时可明确设置 `CCDIST_TUNNEL_POLICY=public` 或使用 `CCDIST_TUNNEL_ALLOW`。桌面使用的 `aicode.googleapis.com` 和 `generativelanguage.googleapis.com` 也由代理拦截，未知路径不会直通；尚未适配的功能可能不可用。`www.googleapis.com/oauth2/v3/tokeninfo`、`buildWithGooglePlugins` 及 aicode 配置/扩展搜索采用精确路由转发；tokeninfo 只允许查询当前 run，服务端将查询令牌替换为固定账号的 Google access token。
 
 已在虚拟显示器中用官方 App 和模拟网关完成登录、模型目录及界面问答；实测两次生成请求进入原有计量路径。另用服务端托管的真实 Google 账号启动 App，产生两条 completed/final 账本记录。运行期间的 App 子进程继承隔离 HOME 和代理，退出时清理 run。上面的验证使用测试环境作为 root，故仅在测试命令中传入了 Electron 的 `--no-sandbox`；普通用户无需该参数。
 
@@ -80,12 +80,27 @@ CCDIST_AGY_APP_PATH=/absolute/path/to/Antigravity-x64/antigravity ccdist run-agy
 | 两个 Cloud Code 主机 `POST /v1internal:streamGenerateContent`、`:generateContent` | 注入固定 Google 账号凭据；原字节透传；配额和分用户计量 |
 | `POST /v1internal:loadCodeAssist`、`:fetchUserInfo`、`:fetchAvailableModels`、`:retrieveUserQuotaSummary`、`:fetchAdminControls`、`:listExperiments` | 固定 Google 账号的原生资格、模型、用量和配置读取，不计模型 token |
 | 两个 Cloud Code 主机 `GET /v1internal/cascadeNuxes` | 交互终端触发的原生引导提示读取，不计模型 token |
+| 两个 Cloud Code 主机 `GET /v1internal/buildWithGooglePlugins` | 桌面插件目录读取，转发上游真实响应 |
+| `GET aicode.googleapis.com/v1alpha:fetchConfig`、`/v1alpha/remote:searchExtensions` | 桌面配置及扩展搜索，使用固定 Google 账号；业务查询参数（包括平台选择）保持原值 |
 | `POST /v1internal:countTokens` | 不计模型 token；此路由来自协议描述，当前 headless 实测没有触发 |
 | `GET www.googleapis.com/oauth2/v2/userinfo` | 固定 Google 账号的个人信息 |
+| `GET www.googleapis.com/oauth2/v3/tokeninfo` | 查询固定 Google 账号的真实令牌信息；不向 Google 发送网关令牌 |
 | `POST oauth2.googleapis.com/token` | 本地 run 令牌轮换；接受原生表单，真实上游不会收到网关 refresh token |
-| `POST play.googleapis.com/log` | protobuf 二进制遥测在网关本地返回 `{}`，不转发 |
-| `POST /v1internal:writeTrajectoryAcls` | 本地返回 `{}`，不修改共享上游账号的轨迹 ACL |
-| `POST /v1internal:recordTrajectoryAnalytics` | 真实交互触发的轨迹遥测，本地返回 `{}` |
+| `POST play.googleapis.com/log` | 转发 protobuf 日志；服务端只归一已确认的具体设备字段，不计模型 token |
+| `POST /v1internal:writeTrajectoryAcls` | 使用固定账号凭据转发真实 ACL 写入，原始请求体保持不变 |
+| `POST /v1internal:recordTrajectoryAnalytics` | 转发真实轨迹上报；服务端只归一 metadata 的具体设备字段，轨迹正文保持不变 |
+
+### 遥测与设备字段
+
+客户端不执行设备特征归一，服务端网关统一处理。Google 遥测默认上传，不再在客户端或网关本地返回固定的 `200 {}`；上游成功、失败及响应体沿原转发链路返回。Google 路由不采用历史 `sink_200` 策略，该值在 Google 账号上按设备归一后转发处理。显式 `telemetry=forward` 保留请求体原字节；其他值只执行下面的设备字段归一。
+
+`play.googleapis.com/log` 的 protobuf 字段来自官方 App 2.39.0 自带协议描述：`LogRequest.log_events(3)` → `LogEvent.source_extension(6)` → `JetskiTelemetryExtension`。只对日志源 2747 按此结构处理：OS(18)、arch(19)、host_identifier(34)，以及 analytics_event_metadata(6) 中 extra 的具名设备属性。机器/设备/安装标识归一为网关记录的安装 ID，OS/架构使用账号 `telemetryNormalization.os/arch` 配置（默认实际服务端 OS/架构）；具名设备路径按 `removeLocalPaths` 移除。RuntimeEnvironment 只处理 OS 和已确认的绝对可执行文件路径。
+
+事件名称、时间、指标、App/IDE 版本、产品名称、会话 ID、用户信息、同意选项、实验和功能字段不变。其他日志源（例如 Clearcut 自身指标）、未知字段、重复字段及未知二进制载荷保留，不尝试用字符串全局替换。`recordTrajectoryAnalytics` 只处理顶层 metadata 及其 runtimeEnvironment 中的具名设备字段，不遍历 trajectory 步骤、文本或工具结果。Google 遥测及 gzip 解压后的正文均受 2 MiB 上限约束，非法报文明确报错，不伪造上游成功。
+
+设备归一不会修改推理请求中的 `systemInstruction`、`tools`、shell、路径或平台运行配置；这些内容用于实际工具执行。平台提示词生成位置及验证边界见 [平台提示词研究](./antigravity-platform-prompts.md)。官方 App 的隔离动态验证中，将服务端遥测 OS/架构设置为独立值后，6 批二进制日志仍转发到测试上游；两条生成请求与客户端原始正文逐字节相同，主请求保留 Linux/bash 提示。模型目录的输出预算裁剪仍是网关实际限额，与设备归一无关。
+
+2026-12-10 的真实 Google 桌面验收进一步确认：7 批 `/log`、轨迹分析、ACL 和 tokeninfo 均返回真实上游 200；主回复与标题生成分别产生 completed/final 账本记录，合计 13,366 token。补齐 aicode 路由后，独立启动验收确认配置和扩展搜索均返回真实上游 200，未再发送模型消息。脱敏结果见 [桌面遥测验收](./antigravity-app-telemetry-acceptance.json)。
 
 上游凭据只注入相应提供方的允许主机。Google 账号不能访问 Anthropic 路由；Anthropic 账号不能访问 Google 路由。Google 本地刷新也拒绝控制会话和其他提供方的 refresh token，而且拒绝时不会消耗它。
 

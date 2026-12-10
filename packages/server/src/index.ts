@@ -15,6 +15,7 @@ export { buildUpstreamHeaders, filterResponseHeaders, checkRequestFraming, toPai
 export { inspectMessagesBody, transformMessagesBody, findJsonPath, containsBillingHeader, BILLING_HEADER_MARKER } from './gateway/body.js';
 export { constrainAntigravityModels, inspectAntigravityBody } from './gateway/antigravity.js';
 export { normalizeTelemetryBody, MAX_TELEMETRY_BYTES, type TelemetryContext } from './gateway/telemetry.js';
+export { normalizeAntigravityTelemetry } from './gateway/antigravity-telemetry.js';
 export { matchRoute, clientRoutes, STATIC_ROUTES, type RouteMatch } from './gateway/routes.js';
 export { upstreamAuthHeaders, needsUpstreamCredential } from './upstream/adapters.js';
 export { UsageRepository, AttemptRecorder } from './usage/repository.js';

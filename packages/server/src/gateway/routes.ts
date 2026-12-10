@@ -10,7 +10,7 @@
  */
 import {
   CC_ACCOUNT_ROUTES,
-  AGY_CODE_HOSTS, AGY_OAUTH_HOST, AGY_OAUTH_PATH, AGY_USERINFO_HOST, AGY_USERINFO_PATH, AGY_TELEMETRY_HOST,
+  AGY_CODE_HOSTS, AGY_OAUTH_HOST, AGY_OAUTH_PATH, AGY_USERINFO_HOST, AGY_USERINFO_PATH, AGY_TELEMETRY_HOST, AGY_AICODE_HOST,
   CC_AUXILIARY_ROUTES,
   MANAGED_HOSTS,
   OAUTH_TOKEN_PATH,
@@ -22,7 +22,7 @@ import {
 } from '@ccdist/shared';
 import type { ServerConfig } from '../config.js';
 
-export type RouteKind = 'messages' | 'oauth_token' | 'profile' | 'settings' | 'policy_limits' | 'mcp_catalog' | 'mcp_proxy' | 'auxiliary' | 'telemetry' | 'account' | 'inference_aux' | 'agy_inference' | 'local';
+export type RouteKind = 'messages' | 'oauth_token' | 'profile' | 'settings' | 'policy_limits' | 'mcp_catalog' | 'mcp_proxy' | 'auxiliary' | 'telemetry' | 'account' | 'inference_aux' | 'agy_inference';
 
 export interface RouteMatch {
   provider: UpstreamProvider | null;
@@ -67,13 +67,15 @@ export const AGY_ROUTES: readonly StaticRoute[] = [
     agyRoute(host, '/v1internal:countTokens', 'inference_aux', 'messages', 'user:inference', 'account'),
     ...['loadCodeAssist', 'fetchUserInfo', 'fetchAdminControls', 'fetchAvailableModels', 'retrieveUserQuotaSummary', 'listExperiments'].map((name) => agyRoute(host, `/v1internal:${name}`, 'auxiliary', 'nativeProfile', 'user:profile', 'account')),
     { ...agyRoute(host, '/v1internal/cascadeNuxes', 'auxiliary', 'nativeProfile', 'user:profile', 'account'), methods: ['GET'] },
-    // Trajectory ACLs and binary telemetry do not belong to the shared account.
-    agyRoute(host, '/v1internal:writeTrajectoryAcls', 'local', null, null, 'none'),
-    agyRoute(host, '/v1internal:recordTrajectoryAnalytics', 'local', null, null, 'none'),
+    { ...agyRoute(host, '/v1internal/buildWithGooglePlugins', 'auxiliary', 'nativeProfile', 'user:profile', 'account'), methods: ['GET'] },
+    agyRoute(host, '/v1internal:writeTrajectoryAcls', 'auxiliary', 'nativeProfile', 'user:profile', 'account'),
+    agyRoute(host, '/v1internal:recordTrajectoryAnalytics', 'telemetry', 'nativeProfile', 'user:profile', 'account'),
   ]),
   agyRoute(AGY_OAUTH_HOST, AGY_OAUTH_PATH, 'oauth_token', null, null, 'none'),
   { ...agyRoute(AGY_USERINFO_HOST, AGY_USERINFO_PATH, 'account', 'nativeProfile', 'user:profile', 'account'), methods: ['GET'] },
-  agyRoute(AGY_TELEMETRY_HOST, '/log', 'local', null, null, 'none'),
+  { ...agyRoute(AGY_USERINFO_HOST, '/oauth2/v3/tokeninfo', 'account', 'nativeProfile', 'user:profile', 'account'), id: 'agy_tokeninfo', methods: ['GET'] },
+  agyRoute(AGY_TELEMETRY_HOST, '/log', 'telemetry', null, null, 'none'),
+  ...['/v1alpha:fetchConfig', '/v1alpha/remote:searchExtensions'].map((path) => ({ ...agyRoute(AGY_AICODE_HOST, path, 'auxiliary', 'nativeProfile', 'user:profile', 'account'), methods: ['GET'] })),
 ];
 
 export const STATIC_ROUTES: readonly StaticRoute[] = [
